@@ -16,6 +16,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -26,8 +27,10 @@ AUTO_HISTORY_PATH = ROOT / "history" / "auto.json"
 WEAR_HISTORY_PATH = ROOT / "history" / "wear.json"
 
 HK_TZ = ZoneInfo("Asia/Hong_Kong")
-MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
-API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
+OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "openrouter/free").strip() or "openrouter/free"
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
 
 AUTO_VOCAB = {
     "開く", "開ける", "閉まる", "閉める",
@@ -72,7 +75,6 @@ def extract_section(prompt_text: str, start_marker: str, end_marker: str | None)
 
 def extract_json_payload(raw_text: str):
     text = raw_text.strip()
-    # Strip markdown code fences if present
     fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", text)
     if fence:
         text = fence.group(1).strip()
@@ -80,7 +82,6 @@ def extract_json_payload(raw_text: str):
         return json.loads(text)
     except json.JSONDecodeError:
         pass
-    # Fallback: extract first top-level JSON object
     first = text.find("{")
     last = text.rfind("}")
     if first != -1 and last != -1 and last > first:
@@ -88,8 +89,66 @@ def extract_json_payload(raw_text: str):
     raise ValueError(f"Could not parse JSON from model response:\n{raw_text[:500]}")
 
 
+def fetch_japan_headlines(limit: int = 20) -> list[str]:
+    """Fetch real recent Japan news headlines from Google News Japan RSS (free, no API key)."""
+    rss_url = "https://news.google.com/rss?hl=ja&gl=JP&ceid=JP:ja"
+    req = urllib.request.Request(rss_url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        xml_bytes = resp.read()
+    root = ET.fromstring(xml_bytes)
+    headlines: list[str] = []
+    for item in root.findall("./channel/item"):
+        title = (item.findtext("title") or "").strip()
+        pub_date = (item.findtext("pubDate") or "").strip()
+        if title:
+            headlines.append(f"- {title}" + (f" ({pub_date})" if pub_date else ""))
+        if len(headlines) >= limit:
+            break
+    return headlines
+
+
+def call_openrouter(prompt: str, temperature: float = 0.8) -> dict:
+    url = "https://openrouter.ai/api/v1/chat/completions"
+    body: dict = {
+        "model": OPENROUTER_MODEL,
+        "messages": [
+            {
+                "role": "system",
+                "content": "You are a strict JSON generator. Return ONLY valid JSON with no markdown commentary.",
+            },
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": temperature,
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://leunger0603.github.io/nihongo-daily/",
+            "X-Title": "nihongo-daily",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"OpenRouter API HTTP {e.code}: {err_body[:500]}") from e
+
+    choices = payload.get("choices") or []
+    if not choices:
+        raise RuntimeError(f"OpenRouter returned no choices: {json.dumps(payload)[:500]}")
+    content = ((choices[0].get("message") or {}).get("content") or "").strip()
+    if not content:
+        raise RuntimeError("OpenRouter returned empty content.")
+    return extract_json_payload(content)
+
+
 def call_gemini(prompt: str, use_search: bool = False, temperature: float = 0.85) -> dict:
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent?key={API_KEY}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
     body: dict = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -122,6 +181,12 @@ def call_gemini(prompt: str, use_search: bool = False, temperature: float = 0.85
     if not text:
         raise RuntimeError("Gemini returned empty text.")
     return extract_json_payload(text)
+
+
+def call_llm(prompt: str, use_search: bool = False, temperature: float = 0.85) -> dict:
+    if OPENROUTER_API_KEY:
+        return call_openrouter(prompt, temperature=temperature)
+    return call_gemini(prompt, use_search=use_search, temperature=temperature)
 
 
 def validate_questions(questions: list, expected_count: int = 5, check_auto: bool = False, check_wear: bool = False) -> None:
@@ -232,10 +297,12 @@ def append_history(entries: list, today_str: str, items: list) -> list:
 
 
 def main() -> int:
-    if not API_KEY:
-        print("ERROR: GEMINI_API_KEY is not set in environment / GitHub Secrets.", file=sys.stderr)
-        print("Please add GEMINI_API_KEY in repo Settings -> Secrets and variables -> Actions.", file=sys.stderr)
+    if not OPENROUTER_API_KEY and not GEMINI_API_KEY:
+        print("ERROR: Neither OPENROUTER_API_KEY nor GEMINI_API_KEY is set in GitHub Secrets.", file=sys.stderr)
+        print("Add OPENROUTER_API_KEY (recommended for Hong Kong) in Settings -> Secrets and variables -> Actions.", file=sys.stderr)
         return 1
+
+    provider_name = f"OpenRouter ({OPENROUTER_MODEL})" if OPENROUTER_API_KEY else f"Gemini ({GEMINI_MODEL})"
 
     now_hk = dt.datetime.now(HK_TZ)
     today_str = now_hk.strftime("%Y-%m-%d")
@@ -282,7 +349,7 @@ def main() -> int:
   ]
 }}
 要求：questions 必須剛好 5 條；answer 為 0～3 整數（對應選項 1～4）；每條只有唯一正解；4 個選項風格一致且全部唔同。"""
-        data = call_gemini(p)
+        data = call_llm(p)
         validate_questions(data.get("questions"), 5, check_auto=True)
         return {
             "id": "auto",
@@ -305,9 +372,15 @@ def main() -> int:
 
     # 2. 日本瑣碎事訓練員
     def gen_trivia():
+        news_block = ""
+        if OPENROUTER_API_KEY:
+            headlines = fetch_japan_headlines(limit=20)
+            if not headlines:
+                raise RuntimeError("No Japan headlines returned from Google News JP RSS.")
+            news_block = "\n【今日日本真實新聞標題（必須從中揀 3 則唔同主題，客觀重寫，唔好編造）】\n" + "\n".join(headlines) + "\n"
         p = f"""今日日期（香港時間）：{today_str}
-你只負責執行「2. 日本瑣碎事訓練員」呢次任務。請利用 Google Search 搜尋日本最新真實近況、有趣瑣碎事或網上話題，揀 3 則唔同主題，再用 N5～N4 簡單日文客觀重寫。
-
+你只負責執行「2. 日本瑣碎事訓練員」呢次任務。{"請根據下面嘅真實日本新聞標題，揀 3 則唔同主題，再用 N5～N4 簡單日文客觀重寫。" if news_block else "請利用 Google Search 搜尋日本最新真實近況、有趣瑣碎事或網上話題，揀 3 則唔同主題，再用 N5～N4 簡單日文客觀重寫。"}
+{news_block}
 {trivia_rules}
 
 嚴格格式檢查：
@@ -325,7 +398,7 @@ def main() -> int:
   ]
 }}
 必須剛好 3 篇。"""
-        data = call_gemini(p, use_search=True, temperature=0.7)
+        data = call_llm(p, use_search=(not OPENROUTER_API_KEY), temperature=0.7)
         validate_trivia(data.get("articles"))
         return {
             "id": "trivia",
@@ -363,7 +436,7 @@ def main() -> int:
   ]
 }}
 要求：questions 必須剛好 5 條；混合唔同活用形同穿戴／除；每條只有唯一正解。"""
-        data = call_gemini(p)
+        data = call_llm(p)
         validate_questions(data.get("questions"), 5, check_wear=True)
         return {
             "id": "wear",
@@ -421,7 +494,7 @@ def main() -> int:
     }}
   ]
 }}"""
-        data = call_gemini(p)
+        data = call_llm(p)
         validate_questions(data.get("questions"), 5)
         validate_questions(data.get("mixedQuestions"), 5)
         return {
@@ -470,7 +543,7 @@ def main() -> int:
     }}
   ]
 }}"""
-        data = call_gemini(p)
+        data = call_llm(p)
         validate_questions(data.get("questions"), 5)
         return {
             "id": "n4_keigo",
@@ -485,7 +558,7 @@ def main() -> int:
             ],
         }
 
-    print(f"Generating daily payload for {today_str} using model {MODEL}...")
+    print(f"Generating daily payload for {today_str} using {provider_name}...")
     auto_trainer = retry_generate("auto", gen_auto)
     trivia_trainer = retry_generate("trivia", gen_trivia)
     wear_trainer = retry_generate("wear", gen_wear)

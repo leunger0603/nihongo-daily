@@ -12,12 +12,15 @@
 
 ## 一次設定（你只需做呢 2 步）
 
-### 1. 加入你的 Gemini API key（鎖喺保險箱，無人睇到）
-1. 喺本 repo 頂部撳 **Settings**
-2. 左邊欄揀 **Secrets and variables → Actions**
+### 1. 加入你嘅 AI API key（鎖喺保險箱，無人睇到）
+> 因為 Google AI Studio（Gemini）喺香港有地區限制，改用 **OpenRouter**（免費註冊、香港直接用得到）：
+1. 去 https://openrouter.ai/keys 免費註冊／登入 → 撳 **Create Key**，複製嗰串 `sk-or-...`
+2. 直接打開 https://github.com/leunger0603/nihongo-daily/settings/secrets/actions
 3. 撳 **New repository secret**
-4. Name 填：`GEMINI_API_KEY`
-5. Secret 貼入你嘅 Gemini API key → 撳 **Add secret**
+4. Name 填：`OPENROUTER_API_KEY`
+5. Secret 貼入你嗰串 `sk-or-...` → 撳 **Add secret**
+
+*(如將來有非香港帳號嘅 Gemini API key，亦可直接填 `GEMINI_API_KEY`。)*
 
 ### 2. 手動試跑一次＋加到手機主畫面
 - **試跑**：去 repo 頂部 **Actions** → 左邊揀 **Daily Japanese Trainer Update** → 撳 **Run workflow**，跑完後大約 1 分鐘網站就會更新成今日最新題目。
