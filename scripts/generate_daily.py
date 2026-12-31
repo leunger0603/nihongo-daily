@@ -1,0 +1,528 @@
+#!/usr/bin/env python3
+"""
+Daily generator for 日語肥欣訓練 (GitHub Actions runner).
+Uses Python 3 stdlib only. Reads PROMPT.md as the single source of truth,
+calls Gemini API to generate all 5 active trainers' daily payloads,
+validates strict formatting/uniqueness rules, writes data/daily.json,
+and maintains rolling 5-day history logs for auto and wear trainers.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parent.parent
+PROMPT_PATH = ROOT / "PROMPT.md"
+DAILY_PATH = ROOT / "data" / "daily.json"
+AUTO_HISTORY_PATH = ROOT / "history" / "auto.json"
+WEAR_HISTORY_PATH = ROOT / "history" / "wear.json"
+
+HK_TZ = ZoneInfo("Asia/Hong_Kong")
+MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+
+AUTO_VOCAB = {
+    "開く", "開ける", "閉まる", "閉める",
+    "つく", "つける", "きえる", "けす",
+    "始まる", "始める", "終わる", "終える",
+    "入る", "入れる", "出る", "出す",
+    "決まる", "決める", "落ちる", "落とす",
+    "変わる", "変える", "壊れる", "壊す",
+    "破れる", "破る", "割れる", "割る",
+    "届く", "届ける", "送る",
+    "止まる", "止める", "起きる", "起こす",
+}
+
+WEAR_VOCAB = {"きる", "はく", "かぶる", "つける", "かける", "はおる", "ぬぐ", "とる", "はずす"}
+
+
+def load_json(path: Path, default):
+    if not path.exists():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def save_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def extract_section(prompt_text: str, start_marker: str, end_marker: str | None) -> str:
+    start = prompt_text.find(start_marker)
+    if start == -1:
+        raise ValueError(f"Section marker not found: {start_marker}")
+    if end_marker is None:
+        return prompt_text[start:].strip()
+    end = prompt_text.find(end_marker, start + len(start_marker))
+    if end == -1:
+        return prompt_text[start:].strip()
+    return prompt_text[start:end].strip()
+
+
+def extract_json_payload(raw_text: str):
+    text = raw_text.strip()
+    # Strip markdown code fences if present
+    fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", text)
+    if fence:
+        text = fence.group(1).strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    # Fallback: extract first top-level JSON object
+    first = text.find("{")
+    last = text.rfind("}")
+    if first != -1 and last != -1 and last > first:
+        return json.loads(text[first : last + 1])
+    raise ValueError(f"Could not parse JSON from model response:\n{raw_text[:500]}")
+
+
+def call_gemini(prompt: str, use_search: bool = False, temperature: float = 0.85) -> dict:
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent?key={API_KEY}"
+    body: dict = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": temperature,
+        },
+    }
+    if use_search:
+        body["tools"] = [{"google_search": {}}]
+    else:
+        body["generationConfig"]["responseMimeType"] = "application/json"
+
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Gemini API HTTP {e.code}: {err_body[:500]}") from e
+
+    candidates = payload.get("candidates") or []
+    if not candidates:
+        raise RuntimeError(f"Gemini returned no candidates: {json.dumps(payload)[:500]}")
+    parts = (candidates[0].get("content") or {}).get("parts") or []
+    text = "".join(p.get("text", "") for p in parts).strip()
+    if not text:
+        raise RuntimeError("Gemini returned empty text.")
+    return extract_json_payload(text)
+
+
+def validate_questions(questions: list, expected_count: int = 5, check_auto: bool = False, check_wear: bool = False) -> None:
+    if not isinstance(questions, list) or len(questions) != expected_count:
+        raise ValueError(f"Expected {expected_count} questions, got {len(questions) if isinstance(questions, list) else type(questions)}")
+    seen_verbs = set()
+    for idx, q in enumerate(questions, start=1):
+        if not isinstance(q, dict):
+            raise ValueError(f"Q{idx} is not an object")
+        stem = str(q.get("stem", "")).strip()
+        if not stem or ("（　）" not in stem and "(　)" not in stem and "（ ）" not in stem and "( )" not in stem):
+            raise ValueError(f"Q{idx} missing blank （　）: {stem}")
+        opts = q.get("options")
+        if not isinstance(opts, list) or len(opts) != 4:
+            raise ValueError(f"Q{idx} must have 4 options")
+        opts_clean = [str(o).strip() for o in opts]
+        if any(not o for o in opts_clean) or len(set(opts_clean)) != 4:
+            raise ValueError(f"Q{idx} has empty or duplicate options: {opts_clean}")
+        ans = q.get("answer")
+        if not isinstance(ans, int) or ans not in (0, 1, 2, 3):
+            raise ValueError(f"Q{idx} invalid answer index: {ans}")
+        if check_auto:
+            verb = str(q.get("verb", "")).strip()
+            if verb not in AUTO_VOCAB:
+                raise ValueError(f"Q{idx} verb not in allowed 35-verb vocab: {verb}")
+            if verb in seen_verbs:
+                raise ValueError(f"Duplicate target verb in auto quiz: {verb}")
+            seen_verbs.add(verb)
+        if check_wear:
+            verb = str(q.get("verb", "")).strip()
+            if verb not in WEAR_VOCAB:
+                raise ValueError(f"Q{idx} wear verb not in allowed set: {verb}")
+            if verb in seen_verbs:
+                raise ValueError(f"Duplicate target verb in wear quiz: {verb}")
+            seen_verbs.add(verb)
+            # Check forbidden とる+はずす co-occurrence
+            if any("と" in o for o in opts_clean) and any("はず" in o for o in opts_clean):
+                # More targeted check: only reject if both base verbs clearly appear
+                has_toru = any(re.search(r"^(とる|とります|とりました|とって|とった|とっている|とっています)$", o) for o in opts_clean)
+                has_hazusu = any(re.search(r"^(はずす|はずします|はずしました|はずして|はずした|はずしている|はずしています)$", o) for o in opts_clean)
+                if has_toru and has_hazusu:
+                    raise ValueError(f"Q{idx} illegally puts とる and はずす together: {opts_clean}")
+        # Normalize question number & options
+        q["num"] = idx
+        q["stem"] = stem
+        q["options"] = opts_clean
+
+
+def validate_trivia(articles: list) -> None:
+    if not isinstance(articles, list) or len(articles) != 3:
+        raise ValueError(f"Expected 3 trivia articles, got {len(articles) if isinstance(articles, list) else type(articles)}")
+    for idx, a in enumerate(articles, start=1):
+        title = str(a.get("title", "")).strip()
+        body = str(a.get("body", "")).strip()
+        if not title or not body:
+            raise ValueError(f"Article {idx} missing title or body")
+        stripped = re.sub(r"（[^）]*）", "", body)
+        stripped = re.sub(r"\([^)]*\)", "", stripped)
+        if len(stripped) > 100:
+            raise ValueError(f"Article {idx} exceeds 100 chars without furigana ({len(stripped)}): {stripped}")
+        a["title"] = title
+        a["body"] = body
+
+
+def retry_generate(name: str, fn, attempts: int = 3):
+    last_err = None
+    for i in range(1, attempts + 1):
+        try:
+            return fn()
+        except Exception as exc:
+            last_err = exc
+            print(f"[{name}] attempt {i}/{attempts} failed: {exc}", file=sys.stderr)
+    raise RuntimeError(f"[{name}] failed after {attempts} attempts: {last_err}")
+
+
+def prune_history(entries: list, today_str: str) -> list:
+    today = dt.date.fromisoformat(today_str)
+    cutoff = today - dt.timedelta(days=5)
+    kept = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        d_str = entry.get("date")
+        try:
+            d = dt.date.fromisoformat(str(d_str))
+        except ValueError:
+            continue
+        if cutoff <= d < today:
+            kept.append(entry)
+    return kept[-5:]
+
+
+def append_history(entries: list, today_str: str, items: list) -> list:
+    today = dt.date.fromisoformat(today_str)
+    cutoff = today - dt.timedelta(days=4)  # keep total <= 5 days including today
+    kept = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            d = dt.date.fromisoformat(str(entry.get("date")))
+        except ValueError:
+            continue
+        if cutoff <= d < today:
+            kept.append(entry)
+    kept.append({"date": today_str, "items": items})
+    return kept[-5:]
+
+
+def main() -> int:
+    if not API_KEY:
+        print("ERROR: GEMINI_API_KEY is not set in environment / GitHub Secrets.", file=sys.stderr)
+        print("Please add GEMINI_API_KEY in repo Settings -> Secrets and variables -> Actions.", file=sys.stderr)
+        return 1
+
+    now_hk = dt.datetime.now(HK_TZ)
+    today_str = now_hk.strftime("%Y-%m-%d")
+    time_str = now_hk.strftime("%H:%M HKT")
+
+    if today_str == "2026-12-31":
+        print("2026-12-31 暫停一日：按規則唔準備、唔發放任何訓練內容。")
+        return 0
+
+    prompt_text = PROMPT_PATH.read_text(encoding="utf-8")
+    common_rules = extract_section(prompt_text, "【共通交付】", "【1. 自動/他動詞訓練員】")
+    auto_rules = extract_section(prompt_text, "【1. 自動/他動詞訓練員】", "【2. 日本瑣碎事訓練員】")
+    trivia_rules = extract_section(prompt_text, "【2. 日本瑣碎事訓練員】", "【3. 日常穿戴日語訓練員】")
+    wear_rules = extract_section(prompt_text, "【3. 日常穿戴日語訓練員】", "【4. N4訓練員（受身/使役）】")
+    n4_pc_rules = extract_section(prompt_text, "【4. N4訓練員（受身/使役）】", "【5. N4訓練員（謙讓/尊敬）】")
+    n4_keigo_rules = extract_section(prompt_text, "【5. N4訓練員（謙讓/尊敬）】", "【清單】")
+
+    auto_history = prune_history(load_json(AUTO_HISTORY_PATH, []), today_str)
+    wear_history = prune_history(load_json(WEAR_HISTORY_PATH, []), today_str)
+
+    # 1. 自動/他動詞訓練員
+    def gen_auto():
+        p = f"""今日日期（香港時間）：{today_str}
+你只負責執行「1. 自動/他動詞訓練員」呢次任務。
+
+{common_rules}
+
+{auto_rules}
+
+【近 5 日出過嘅題清單（避免重用同一題幹加同一正解動詞，亦盡量避開高頻重複中心詞）】
+{json.dumps(auto_history, ensure_ascii=False, indent=2)}
+
+請嚴格輸出 JSON（唔好加任何額外說明文字）：
+{{
+  "opening": "一句短廣東話開場，唔重複題目",
+  "questions": [
+    {{
+      "num": 1,
+      "stem": "一句日文留（　）",
+      "options": ["選項1", "選項2", "選項3", "選項4"],
+      "answer": 0,
+      "verb": "正解動詞（辭書形，必須喺 35 個詞彙庫內）"
+    }}
+  ]
+}}
+要求：questions 必須剛好 5 條；answer 為 0～3 整數（對應選項 1～4）；每條只有唯一正解；4 個選項風格一致且全部唔同。"""
+        data = call_gemini(p)
+        validate_questions(data.get("questions"), 5, check_auto=True)
+        return {
+            "id": "auto",
+            "num": 1,
+            "name": "自動/他動詞訓練員",
+            "type": "quiz",
+            "subtitle": "5 題 · 混合自他動與活用",
+            "opening": str(data.get("opening") or "今日嘅自動／他動詞 5 題準備好，揀齊先交卷。").strip(),
+            "questions": [
+                {
+                    "num": q["num"],
+                    "stem": q["stem"],
+                    "options": q["options"],
+                    "answer": q["answer"],
+                    "verb": str(q["verb"]).strip(),
+                }
+                for q in data["questions"]
+            ],
+        }
+
+    # 2. 日本瑣碎事訓練員
+    def gen_trivia():
+        p = f"""今日日期（香港時間）：{today_str}
+你只負責執行「2. 日本瑣碎事訓練員」呢次任務。請利用 Google Search 搜尋日本最新真實近況、有趣瑣碎事或網上話題，揀 3 則唔同主題，再用 N5～N4 簡單日文客觀重寫。
+
+{trivia_rules}
+
+嚴格格式檢查：
+- 每篇日文正文「唔計振假名括號」必須 <= 100 字（建議 50～85 字，非常安全）。
+- 每個日文漢字必須加平假名振假名，例如：駅（えき）、電車（でんしゃ）。
+- 唔好硬編假新聞。
+
+請只輸出純 JSON（唔好加額外解說）：
+{{
+  "articles": [
+    {{
+      "title": "一句中文／粵語標題（主題）",
+      "body": "N5～N4 日文短文，所有漢字加振假名"
+    }}
+  ]
+}}
+必須剛好 3 篇。"""
+        data = call_gemini(p, use_search=True, temperature=0.7)
+        validate_trivia(data.get("articles"))
+        return {
+            "id": "trivia",
+            "num": 2,
+            "name": "日本瑣碎事訓練員",
+            "type": "reading",
+            "subtitle": "3 篇 · N5～N4 振假名短文",
+            "articles": data["articles"],
+        }
+
+    # 3. 日常穿戴日語訓練員
+    def gen_wear():
+        p = f"""今日日期（香港時間）：{today_str}
+你只負責執行「3. 日常穿戴日語訓練員」呢次任務。
+
+{common_rules}
+
+{wear_rules}
+
+【近 5 日出過嘅題清單（避免重用同一件物加同一正解動詞）】
+{json.dumps(wear_history, ensure_ascii=False, indent=2)}
+
+請嚴格輸出 JSON（唔好加任何額外說明文字）：
+{{
+  "opening": "一句短廣東話開場，唔重複題目",
+  "questions": [
+    {{
+      "num": 1,
+      "stem": "N4 程度日文句留（　），所有漢字必須加平假名振假名，例：靴（くつ）",
+      "options": ["平假名選項1", "平假名選項2", "平假名選項3", "平假名選項4"],
+      "answer": 0,
+      "verb": "正解動詞（辭書形，只准係 きる/はく/かぶる/つける/かける/はおる/ぬぐ/とる/はずす）",
+      "item": "題幹中心衣物或配件"
+    }}
+  ]
+}}
+要求：questions 必須剛好 5 條；混合唔同活用形同穿戴／除；每條只有唯一正解。"""
+        data = call_gemini(p)
+        validate_questions(data.get("questions"), 5, check_wear=True)
+        return {
+            "id": "wear",
+            "num": 3,
+            "name": "日常穿戴日語訓練員",
+            "type": "quiz",
+            "subtitle": "5 題 · 穿戴／除動詞",
+            "opening": str(data.get("opening") or "今日嘅日常穿戴 5 題，揀齊先交卷。").strip(),
+            "questions": [
+                {
+                    "num": q["num"],
+                    "stem": q["stem"],
+                    "options": q["options"],
+                    "answer": q["answer"],
+                    "verb": str(q["verb"]).strip(),
+                    "item": str(q.get("item", "")).strip(),
+                }
+                for q in data["questions"]
+            ],
+        }
+
+    # 4. N4訓練員（受身/使役）— morning 5 + optional mixed 5
+    def gen_n4_pc():
+        p = f"""今日日期（香港時間）：{today_str}
+你只負責執行「4. N4訓練員（受身/使役）」呢次任務。請一次過預備朝早 5 題同可選嘅混合式 5 題（前端會等用戶改完朝早 5 題先問佢使唔使做混合式）。
+
+{common_rules}
+
+{n4_pc_rules}
+
+再次強調：
+- 漢字旁邊唔好加平假名。
+- 中級出題：唔好四個選項都係同一動詞嘅普通形/使役/受身/使役受身，要用長少少有前後文嘅自然句子＋唔同文型／講法。
+- questions（朝早 5 題）：只出受身（〜られる）同使役（〜させる），兩種都要有，唔准用受身使役（〜させられる）做正解。
+- mixedQuestions（混合式 5 題）：受身使役做正解嘅題數必須多過只有受身亦多過只有使役（例如 3 題受身使役、1 題受身、1 題使役）。
+
+請嚴格輸出 JSON：
+{{
+  "opening": "朝早一句短廣東話開場",
+  "questions": [
+    {{
+      "num": 1,
+      "stem": "日文題幹留（　），唔加振假名",
+      "options": ["選項1", "選項2", "選項3", "選項4"],
+      "answer": 0
+    }}
+  ],
+  "mixedOpening": "混合式一句短廣東話開場",
+  "mixedQuestions": [
+    {{
+      "num": 1,
+      "stem": "日文題幹留（　），唔加振假名",
+      "options": ["選項1", "選項2", "選項3", "選項4"],
+      "answer": 0
+    }}
+  ]
+}}"""
+        data = call_gemini(p)
+        validate_questions(data.get("questions"), 5)
+        validate_questions(data.get("mixedQuestions"), 5)
+        return {
+            "id": "n4_pc",
+            "num": 4,
+            "name": "N4訓練員（受身/使役）",
+            "type": "quiz",
+            "subtitle": "5 題 · 中級（改完可加混合式）",
+            "opening": str(data.get("opening") or "朝早 5 條受身／使役中級題，揀齊先交卷。").strip(),
+            "questions": [
+                {"num": q["num"], "stem": q["stem"], "options": q["options"], "answer": q["answer"]}
+                for q in data["questions"]
+            ],
+            "mixedOpening": str(data.get("mixedOpening") or "加操 5 條混合式（含受身使役），揀齊先交卷。").strip(),
+            "mixedQuestions": [
+                {"num": q["num"], "stem": q["stem"], "options": q["options"], "answer": q["answer"]}
+                for q in data["mixedQuestions"]
+            ],
+        }
+
+    # 5. N4訓練員（謙讓/尊敬）
+    def gen_n4_keigo():
+        p = f"""今日日期（香港時間）：{today_str}
+你只負責執行「5. N4訓練員（謙讓/尊敬）」呢次任務。
+
+{common_rules}
+
+{n4_keigo_rules}
+
+再次強調：
+- 只准用 10 組動詞：来る、帰る、食べる・飲む、する、行く、いる、見る、言う、知る、聞く。
+- 5 題內謙讓語同尊敬語都要有。
+- 漢字旁邊唔好加平假名。
+- 混合辭書形、て形、ます形或過去式。
+- 唔好喺題目寫明係尊敬語定謙讓語。
+
+請嚴格輸出 JSON：
+{{
+  "opening": "一句短廣東話開場，唔重複題目",
+  "questions": [
+    {{
+      "num": 1,
+      "stem": "日文題幹留（　），唔加振假名",
+      "options": ["選項1", "選項2", "選項3", "選項4"],
+      "answer": 0
+    }}
+  ]
+}}"""
+        data = call_gemini(p)
+        validate_questions(data.get("questions"), 5)
+        return {
+            "id": "n4_keigo",
+            "num": 5,
+            "name": "N4訓練員（謙讓/尊敬）",
+            "type": "quiz",
+            "subtitle": "5 題 · 限定 10 組敬語動詞",
+            "opening": str(data.get("opening") or "今日 5 條謙讓／尊敬語，揀齊先交卷。").strip(),
+            "questions": [
+                {"num": q["num"], "stem": q["stem"], "options": q["options"], "answer": q["answer"]}
+                for q in data["questions"]
+            ],
+        }
+
+    print(f"Generating daily payload for {today_str} using model {MODEL}...")
+    auto_trainer = retry_generate("auto", gen_auto)
+    trivia_trainer = retry_generate("trivia", gen_trivia)
+    wear_trainer = retry_generate("wear", gen_wear)
+    n4_pc_trainer = retry_generate("n4_pc", gen_n4_pc)
+    n4_keigo_trainer = retry_generate("n4_keigo", gen_n4_keigo)
+
+    daily = {
+        "date": today_str,
+        "updatedAt": time_str,
+        "isSample": False,
+        "trainers": [
+            auto_trainer,
+            trivia_trainer,
+            wear_trainer,
+            n4_pc_trainer,
+            n4_keigo_trainer,
+        ],
+    }
+
+    new_auto_history = append_history(
+        auto_history,
+        today_str,
+        [{"stem": q["stem"], "verb": q["verb"]} for q in auto_trainer["questions"]],
+    )
+    new_wear_history = append_history(
+        wear_history,
+        today_str,
+        [{"item": q.get("item", ""), "verb": q["verb"]} for q in wear_trainer["questions"]],
+    )
+
+    save_json(DAILY_PATH, daily)
+    save_json(AUTO_HISTORY_PATH, new_auto_history)
+    save_json(WEAR_HISTORY_PATH, new_wear_history)
+
+    print(f"Successfully generated {DAILY_PATH} for {today_str}!")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

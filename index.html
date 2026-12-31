@@ -1,0 +1,1176 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#2563eb" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="日語肥欣" />
+  <title>日語肥欣訓練</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --card: #ffffff;
+      --card-border: #e5e7eb;
+      --border: #cbd5e1;
+      --fg: #111827;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-fg: #ffffff;
+      --secondary: #eef2f7;
+      --secondary-fg: #334155;
+      --success: #16a34a;
+      --success-bg: #dcfce7;
+      --warning: #b45309;
+      --warning-bg: #fef3c7;
+      --error: #dc2626;
+      --primary-soft: #dbeafe;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f172a;
+        --card: #1e293b;
+        --card-border: #334155;
+        --border: #475569;
+        --fg: #f8fafc;
+        --muted: #94a3b8;
+        --primary: #3b82f6;
+        --primary-fg: #ffffff;
+        --secondary: #283548;
+        --secondary-fg: #e2e8f0;
+        --success: #4ade80;
+        --success-bg: rgba(34, 197, 94, 0.16);
+        --warning: #fbbf24;
+        --warning-bg: rgba(245, 158, 11, 0.16);
+        --error: #f87171;
+        --primary-soft: rgba(59, 130, 246, 0.2);
+      }
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans CJK TC", "PingFang HK", "Microsoft JhengHei", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .container {
+      max-width: 560px;
+      margin: 0 auto;
+      padding: calc(16px + env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom));
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 16px;
+      padding: 16px;
+    }
+
+    .card-sm {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 14px;
+      padding: 14px 16px;
+    }
+
+    .header-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    h1 {
+      font-size: 20px;
+      line-height: 1.25;
+      margin: 0;
+      font-weight: 700;
+    }
+
+    .meta {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 4px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .progress-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      margin-top: 14px;
+      margin-bottom: 6px;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--secondary);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      background: var(--primary);
+      transition: width 0.25s ease;
+    }
+
+    .list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    button {
+      font: inherit;
+      color: inherit;
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    button:focus:not(:focus-visible) {
+      outline: none;
+    }
+
+    .trainer-card {
+      width: 100%;
+      text-align: left;
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 14px;
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      transition: background-color 0.15s ease;
+    }
+
+    .trainer-left {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .num-badge {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: var(--secondary);
+      color: var(--secondary-fg);
+      font-size: 12px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+      margin-top: 1px;
+    }
+
+    .trainer-title {
+      font-size: 14px;
+      font-weight: 600;
+      line-height: 1.35;
+    }
+
+    .trainer-sub {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+      line-height: 1.35;
+    }
+
+    .pill {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+      background: var(--secondary);
+      color: var(--muted);
+      border: 1px solid var(--card-border);
+    }
+
+    .pill.done-full {
+      color: var(--success);
+      background: var(--success-bg);
+      border-color: transparent;
+    }
+
+    .pill.done-part {
+      color: var(--primary);
+      background: var(--primary-soft);
+      border-color: transparent;
+    }
+
+    .pill.active {
+      color: var(--warning);
+      background: var(--warning-bg);
+      border-color: transparent;
+    }
+
+    .nav-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .btn-neutral {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      padding: 7px 12px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--fg);
+      transition: background-color 0.15s ease;
+    }
+
+    .btn-neutral:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--primary);
+      color: var(--primary-fg);
+      border: 1px solid var(--primary);
+      border-radius: 10px;
+      padding: 8px 16px;
+      font-size: 12px;
+      font-weight: 600;
+      transition: opacity 0.15s ease;
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .btn-sm {
+      padding: 5px 10px;
+      font-size: 12px;
+      border-radius: 8px;
+    }
+
+    .opening {
+      font-size: 13px;
+      color: var(--muted);
+      padding: 0 2px;
+      line-height: 1.45;
+      margin: 0;
+    }
+
+    .note-box {
+      font-size: 12px;
+      color: var(--muted);
+      background: var(--secondary);
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      padding: 9px 12px;
+      line-height: 1.45;
+      margin: 0;
+    }
+
+    .steps-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--card-border);
+      flex-wrap: wrap;
+    }
+
+    .step-dots {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .step-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 999px;
+      border: 1px solid var(--card-border);
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .step-btn.done {
+      background: var(--secondary);
+      color: var(--secondary-fg);
+      border-color: var(--border);
+    }
+
+    .step-btn.current {
+      background: var(--primary);
+      color: var(--primary-fg);
+      border-color: var(--primary);
+    }
+
+    .q-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      margin-top: 12px;
+      margin-bottom: 8px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .q-status {
+      color: var(--muted);
+    }
+
+    .q-status.picked {
+      color: var(--primary);
+      font-weight: 600;
+    }
+
+    .stem {
+      font-size: 16px;
+      line-height: 1.6;
+      font-weight: 600;
+      margin: 0 0 14px;
+      word-break: break-word;
+    }
+
+    .options {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .opt-btn {
+      width: 100%;
+      text-align: left;
+      background: var(--bg);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-size: 14px;
+      line-height: 1.4;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      transition: background-color 0.15s ease;
+    }
+
+    .opt-btn[aria-pressed="true"] {
+      background: var(--primary);
+      color: var(--primary-fg);
+      border-color: var(--primary);
+      font-weight: 600;
+    }
+
+    .opt-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .opt-num {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background: var(--secondary);
+      color: var(--secondary-fg);
+      font-size: 12px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .opt-btn[aria-pressed="true"] .opt-num {
+      background: rgba(255, 255, 255, 0.22);
+      color: #ffffff;
+    }
+
+    .opt-check {
+      font-size: 13px;
+      font-weight: 700;
+      flex-shrink: 0;
+      opacity: 0;
+    }
+
+    .opt-btn[aria-pressed="true"] .opt-check {
+      opacity: 1;
+    }
+
+    .quiz-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--card-border);
+    }
+
+    .result-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--card-border);
+      flex-wrap: wrap;
+    }
+
+    .score-title {
+      font-size: 17px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .score-title.perfect {
+      color: var(--success);
+    }
+
+    .wrong-item {
+      padding: 13px 0;
+      border-bottom: 1px solid var(--card-border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .wrong-item:last-child {
+      border-bottom: none;
+      padding-bottom: 2px;
+    }
+
+    .wrong-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .wrong-stem {
+      font-size: 14px;
+      font-weight: 600;
+      line-height: 1.5;
+    }
+
+    .wrong-opts {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    .wrong-ans {
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .ans-wrong {
+      color: var(--error);
+    }
+
+    .ans-right {
+      color: var(--success);
+      font-weight: 600;
+    }
+
+    .article-title {
+      font-size: 14px;
+      font-weight: 600;
+      margin: 0;
+      line-height: 1.4;
+    }
+
+    .article-body {
+      font-size: 15px;
+      line-height: 1.75;
+      margin: 10px 0 0;
+    }
+
+    .footer-hint {
+      text-align: center;
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.5;
+      padding-top: 2px;
+    }
+
+    .btn-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .toast {
+      position: fixed;
+      bottom: calc(20px + env(safe-area-inset-bottom));
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--fg);
+      color: var(--bg);
+      padding: 8px 14px;
+      border-radius: 10px;
+      font-size: 12px;
+      font-weight: 500;
+      z-index: 50;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+      max-width: 90vw;
+      text-align: center;
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      .opt-btn:not([aria-pressed="true"]):hover,
+      .trainer-card:hover,
+      .btn-neutral:not(:disabled):hover {
+        background: var(--secondary);
+      }
+      .btn-primary:not(:disabled):hover {
+        opacity: 0.9;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="app" class="container">
+    <div class="card">
+      <div class="meta">載入今日題目中…</div>
+    </div>
+  </div>
+
+  <script>
+    const STORAGE_PREFIX = "nihongo_feixin_state_";
+    let DAILY_DATA = null;
+    let state = null;
+    let toastText = "";
+    let toastTimer = null;
+
+    const app = document.getElementById("app");
+
+    function clearFocus() {
+      if (document.activeElement && typeof document.activeElement.blur === "function") {
+        document.activeElement.blur();
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function showToast(msg) {
+      toastText = msg;
+      render();
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        toastText = "";
+        const el = document.getElementById("toast");
+        if (el) el.remove();
+      }, 2000);
+    }
+
+    function createInitialState(data) {
+      const progress = {};
+      data.trainers.forEach((t) => {
+        if (t.type === "quiz") {
+          progress[t.id] = {
+            currentIndex: 0,
+            selections: Array(t.questions.length).fill(null),
+            submitted: false
+          };
+          if (t.id === "n4_pc") {
+            progress[t.id].mixedChoice = null;
+            progress[t.id].mixed = {
+              currentIndex: 0,
+              selections: Array((t.mixedQuestions || []).length).fill(null),
+              submitted: false
+            };
+          }
+        } else {
+          progress[t.id] = { read: false };
+        }
+      });
+      return {
+        date: data.date,
+        activeTrainerId: null,
+        mode: "morning",
+        progress
+      };
+    }
+
+    function storageKey(date) {
+      return STORAGE_PREFIX + date;
+    }
+
+    function loadState(data) {
+      try {
+        const raw = localStorage.getItem(storageKey(data.date));
+        if (!raw) return createInitialState(data);
+        const parsed = JSON.parse(raw);
+        if (!parsed || parsed.date !== data.date || !parsed.progress) {
+          return createInitialState(data);
+        }
+        return parsed;
+      } catch {
+        return createInitialState(data);
+      }
+    }
+
+    function saveState() {
+      if (!DAILY_DATA || !state) return;
+      try {
+        localStorage.setItem(storageKey(DAILY_DATA.date), JSON.stringify(state));
+      } catch {
+        // Ignore storage errors
+      }
+    }
+
+    function calcScore(questions, selections) {
+      return questions.reduce((acc, q, i) => acc + (selections[i] === q.answer ? 1 : 0), 0);
+    }
+
+    function getTrainerStatus(t) {
+      const p = state.progress[t.id];
+      if (t.type === "reading") {
+        return p && p.read
+          ? { text: "已讀", done: true, cls: "pill done-full" }
+          : { text: "未讀", done: false, cls: "pill" };
+      }
+      if (p && p.submitted) {
+        const score = calcScore(t.questions, p.selections);
+        const isFull = score === t.questions.length;
+        return {
+          text: isFull ? `${score}／${t.questions.length} 全對` : `${score}／${t.questions.length}`,
+          done: true,
+          cls: isFull ? "pill done-full" : "pill done-part"
+        };
+      }
+      const answered = p ? p.selections.filter((v) => v !== null).length : 0;
+      if (answered > 0) {
+        return { text: `作答中 ${answered}／${t.questions.length}`, done: false, cls: "pill active" };
+      }
+      return { text: "未開始", done: false, cls: "pill" };
+    }
+
+    function copyText(text) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(
+          () => showToast("已複製錯題，可直接貼俾對應訓練員"),
+          () => fallbackCopy(text)
+        );
+      } else {
+        fallbackCopy(text);
+      }
+    }
+
+    function fallbackCopy(text) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+        showToast("已複製錯題，可直接貼俾對應訓練員");
+      } catch {
+        showToast("未能自動複製，請長按文字複製");
+      }
+      ta.remove();
+    }
+
+    function renderToast() {
+      return toastText ? `<div id="toast" class="toast">${escapeHtml(toastText)}</div>` : "";
+    }
+
+    function renderHome() {
+      const doneCount = DAILY_DATA.trainers.filter((t) => getTrainerStatus(t).done).length;
+      const pct = Math.round((doneCount / DAILY_DATA.trainers.length) * 100);
+      const sampleBadge = DAILY_DATA.isSample ? "（示範題庫）" : "";
+
+      const cardsHtml = DAILY_DATA.trainers.map((t) => {
+        const st = getTrainerStatus(t);
+        let extra = "";
+        if (t.id === "n4_pc" && state.progress.n4_pc?.mixed?.submitted) {
+          const mScore = calcScore(t.mixedQuestions, state.progress.n4_pc.mixed.selections);
+          extra = ` · 混合式 ${mScore}／${t.mixedQuestions.length}`;
+        }
+        return `
+          <button type="button" class="trainer-card" data-open="${escapeHtml(t.id)}">
+            <div class="trainer-left">
+              <span class="num-badge">${t.num}</span>
+              <div style="min-width:0">
+                <div class="trainer-title">${escapeHtml(t.name)}</div>
+                <div class="trainer-sub">${escapeHtml(t.subtitle)}${escapeHtml(extra)}</div>
+              </div>
+            </div>
+            <span class="${st.cls}">${escapeHtml(st.text)}</span>
+          </button>
+        `;
+      }).join("");
+
+      app.innerHTML = `
+        <header class="card">
+          <div class="header-top">
+            <div>
+              <h1>日語肥欣訓練</h1>
+              <div class="meta">${escapeHtml(DAILY_DATA.date)} · ${escapeHtml(DAILY_DATA.updatedAt || "06:00 HKT")} 更新${sampleBadge}</div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn-neutral btn-sm" id="refreshBtn">重新整理</button>
+              <button type="button" class="btn-neutral btn-sm" id="resetAllBtn">重設今日</button>
+            </div>
+          </div>
+          <div class="progress-row">
+            <span style="color:var(--muted)">今日進度</span>
+            <strong style="font-variant-numeric:tabular-nums">${doneCount}／${DAILY_DATA.trainers.length}</strong>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" style="width:${pct}%"></div>
+          </div>
+        </header>
+
+        <main class="list">
+          ${cardsHtml}
+        </main>
+
+        <footer class="footer-hint">
+          可加入手機主畫面當 App 開；作答紀錄只存喺你部手機，唔會上傳。<br/>
+          每日香港時間 06:00 由 GitHub Actions 自動更新題庫。
+        </footer>
+        ${renderToast()}
+      `;
+
+      app.querySelectorAll("[data-open]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          clearFocus();
+          state.activeTrainerId = btn.dataset.open;
+          state.mode = "morning";
+          saveState();
+          render();
+        });
+      });
+
+      document.getElementById("resetAllBtn").addEventListener("click", () => {
+        clearFocus();
+        state = createInitialState(DAILY_DATA);
+        saveState();
+        render();
+      });
+
+      document.getElementById("refreshBtn").addEventListener("click", () => {
+        clearFocus();
+        loadDailyData(true);
+      });
+    }
+
+    function renderReadingTrainer(t) {
+      const p = state.progress[t.id];
+      const articlesHtml = (t.articles || []).map((a, idx) => `
+        <article class="card-sm">
+          <div style="display:flex;align-items:center;gap:8px">
+            <span class="num-badge" style="width:22px;height:22px;border-radius:6px">${idx + 1}</span>
+            <h2 class="article-title">${escapeHtml(a.title)}</h2>
+          </div>
+          <p class="article-body">${escapeHtml(a.body)}</p>
+        </article>
+      `).join("");
+
+      app.innerHTML = `
+        <div class="nav-top">
+          <button type="button" id="backBtn" class="btn-neutral">← 返回總覽</button>
+          <span class="meta" style="margin:0">${escapeHtml(t.name)}</span>
+        </div>
+
+        ${t.note ? `<p class="note-box">${escapeHtml(t.note)}</p>` : ""}
+
+        <div class="list">${articlesHtml}</div>
+
+        <div style="display:flex;justify-content:flex-end;padding-top:4px">
+          <button type="button" id="toggleReadBtn" class="${p.read ? "btn-neutral" : "btn-primary"}">
+            ${p.read ? "✓ 已標記今日已讀（撳返取消）" : "標記今日已讀"}
+          </button>
+        </div>
+        ${renderToast()}
+      `;
+
+      document.getElementById("backBtn").addEventListener("click", () => {
+        clearFocus();
+        state.activeTrainerId = null;
+        saveState();
+        render();
+      });
+
+      document.getElementById("toggleReadBtn").addEventListener("click", () => {
+        clearFocus();
+        p.read = !p.read;
+        saveState();
+        render();
+      });
+    }
+
+    function renderQuizTrainer(t) {
+      const rootP = state.progress[t.id];
+      const isMixed = t.id === "n4_pc" && state.mode === "mixed";
+      const questions = isMixed ? t.mixedQuestions : t.questions;
+      const opening = isMixed ? t.mixedOpening : t.opening;
+      const session = isMixed ? rootP.mixed : rootP;
+
+      const headerBar = `
+        <div class="nav-top">
+          <button type="button" id="backBtn" class="btn-neutral">← 返回總覽</button>
+          <span class="meta" style="margin:0">${escapeHtml(t.name)}${isMixed ? "（混合式）" : ""}</span>
+        </div>
+      `;
+
+      if (session.submitted) {
+        const wrongs = questions.filter((q, idx) => session.selections[idx] !== q.answer);
+        const score = questions.length - wrongs.length;
+        const headerText = wrongs.length === 0
+          ? `${score}／${questions.length}　全對`
+          : `${score}／${questions.length}　錯 ${wrongs.length} 題`;
+
+        const wrongListHtml = wrongs.map((q) => {
+          const pickedIdx = session.selections[q.num - 1];
+          const optsText = q.options.map((opt, i) => `${i + 1}. ${escapeHtml(opt)}`).join("　");
+          return `
+            <div class="wrong-item">
+              <div class="wrong-top">
+                <div class="wrong-stem">第 ${q.num} 題：${escapeHtml(q.stem)}</div>
+                <button type="button" class="btn-neutral btn-sm" data-copy-num="${q.num}">複製</button>
+              </div>
+              <div class="wrong-opts">${optsText}</div>
+              <div class="wrong-ans">
+                <span class="ans-wrong">你揀：${pickedIdx + 1}. ${escapeHtml(q.options[pickedIdx])}</span>
+                <span style="color:var(--muted)">　→　</span>
+                <span class="ans-right">正解：${q.answer + 1}. ${escapeHtml(q.options[q.answer])}</span>
+              </div>
+            </div>
+          `;
+        }).join("");
+
+        let mixedPromptHtml = "";
+        if (t.id === "n4_pc" && !isMixed && Array.isArray(t.mixedQuestions) && t.mixedQuestions.length > 0) {
+          if (rootP.mixedChoice === "no") {
+            mixedPromptHtml = `
+              <div class="card-sm" style="display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;color:var(--muted)">
+                <span>今日唔再出混合式，隨時想操返可以再揀。</span>
+                <button type="button" id="startMixedBtn" class="btn-neutral btn-sm">再出 5 條</button>
+              </div>
+            `;
+          } else if (rootP.mixed.submitted) {
+            const mScore = calcScore(t.mixedQuestions, rootP.mixed.selections);
+            mixedPromptHtml = `
+              <div class="card-sm" style="display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px">
+                <span style="font-weight:600;font-variant-numeric:tabular-nums">混合式已完成：${mScore}／${t.mixedQuestions.length}</span>
+                <button type="button" id="openMixedBtn" class="btn-neutral btn-sm">睇混合式結果</button>
+              </div>
+            `;
+          } else {
+            mixedPromptHtml = `
+              <div class="card">
+                <p style="margin:0 0 10px;font-size:14px;font-weight:600">朝早 5 題改完，使唔使再出 5 條混合式（含受身使役）？</p>
+                <div class="btn-row">
+                  <button type="button" id="startMixedBtn" class="btn-primary">好，再出 5 條</button>
+                  <button type="button" id="skipMixedBtn" class="btn-neutral">唔使住</button>
+                </div>
+              </div>
+            `;
+          }
+        }
+
+        app.innerHTML = `
+          ${headerBar}
+          <section class="card">
+            <div class="result-head">
+              <div class="score-title ${wrongs.length === 0 ? "perfect" : ""}">${headerText}</div>
+              <div class="btn-row">
+                ${isMixed ? `<button type="button" id="backMorningBtn" class="btn-neutral btn-sm">睇返朝早 5 題</button>` : ""}
+                <button type="button" id="resetQuizBtn" class="btn-neutral btn-sm">重做</button>
+              </div>
+            </div>
+            ${wrongs.length > 0 ? `<div>${wrongListHtml}</div>` : ""}
+            ${wrongs.length > 0 ? `<p class="meta" style="margin-top:10px">想問邊條點解就話我知。</p>` : ""}
+          </section>
+          ${mixedPromptHtml}
+          ${renderToast()}
+        `;
+
+        document.getElementById("backBtn").addEventListener("click", () => {
+          clearFocus();
+          state.activeTrainerId = null;
+          state.mode = "morning";
+          saveState();
+          render();
+        });
+
+        document.getElementById("resetQuizBtn").addEventListener("click", () => {
+          clearFocus();
+          session.currentIndex = 0;
+          session.selections = Array(questions.length).fill(null);
+          session.submitted = false;
+          saveState();
+          render();
+        });
+
+        app.querySelectorAll("[data-copy-num]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const num = Number(btn.dataset.copyNum);
+            const q = questions.find((item) => item.num === num);
+            const pickedIdx = session.selections[q.num - 1];
+            const optsText = q.options.map((opt, i) => `${i + 1}. ${opt}`).join("\n");
+            const payload = `【${t.name}${isMixed ? "（混合式）" : ""}】第 ${q.num} 題\n${q.stem}\n${optsText}\n我揀：${pickedIdx + 1}. ${q.options[pickedIdx]} → 正解：${q.answer + 1}. ${q.options[q.answer]}\n想問呢條點解？`;
+            copyText(payload);
+          });
+        });
+
+        const startMixedBtn = document.getElementById("startMixedBtn");
+        if (startMixedBtn) {
+          startMixedBtn.addEventListener("click", () => {
+            clearFocus();
+            rootP.mixedChoice = "yes";
+            state.mode = "mixed";
+            saveState();
+            render();
+          });
+        }
+
+        const openMixedBtn = document.getElementById("openMixedBtn");
+        if (openMixedBtn) {
+          openMixedBtn.addEventListener("click", () => {
+            clearFocus();
+            state.mode = "mixed";
+            saveState();
+            render();
+          });
+        }
+
+        const skipMixedBtn = document.getElementById("skipMixedBtn");
+        if (skipMixedBtn) {
+          skipMixedBtn.addEventListener("click", () => {
+            clearFocus();
+            rootP.mixedChoice = "no";
+            saveState();
+            render();
+          });
+        }
+
+        const backMorningBtn = document.getElementById("backMorningBtn");
+        if (backMorningBtn) {
+          backMorningBtn.addEventListener("click", () => {
+            clearFocus();
+            state.mode = "morning";
+            saveState();
+            render();
+          });
+        }
+        return;
+      }
+
+      const q = questions[session.currentIndex];
+      const currentPick = session.selections[session.currentIndex];
+      const answeredCount = session.selections.filter((v) => v !== null).length;
+      const allAnswered = answeredCount === questions.length;
+      const isLast = session.currentIndex === questions.length - 1;
+
+      const stepDots = questions.map((item, idx) => {
+        const cls = idx === session.currentIndex
+          ? "step-btn current"
+          : (session.selections[idx] !== null ? "step-btn done" : "step-btn");
+        return `<button type="button" data-jump="${idx}" class="${cls}" aria-label="第 ${item.num} 題">${item.num}</button>`;
+      }).join("");
+
+      const optionsHtml = q.options.map((opt, idx) => {
+        const selected = currentPick === idx;
+        return `
+          <button type="button" data-opt="${idx}" aria-pressed="${selected ? "true" : "false"}" class="opt-btn">
+            <span class="opt-left">
+              <span class="opt-num">${idx + 1}</span>
+              <span style="word-break:break-word">${escapeHtml(opt)}</span>
+            </span>
+            <span class="opt-check" aria-hidden="true">✓</span>
+          </button>
+        `;
+      }).join("");
+
+      app.innerHTML = `
+        ${headerBar}
+        <p class="opening">${escapeHtml(opening)}</p>
+
+        <section class="card">
+          <div class="steps-bar">
+            <div class="step-dots">${stepDots}</div>
+            <span class="meta" style="margin:0">進度 ${answeredCount}／${questions.length}</span>
+          </div>
+
+          <div data-q="${q.num}">
+            <div class="q-meta">
+              <span style="color:var(--muted);font-weight:600">第 ${q.num} 題</span>
+              <span class="q-status ${currentPick !== null ? "picked" : ""}">${currentPick === null ? "未作答" : `已揀 ${currentPick + 1}`}</span>
+            </div>
+            <p class="stem">${escapeHtml(q.stem)}</p>
+            <div class="options">${optionsHtml}</div>
+          </div>
+
+          <div class="quiz-footer">
+            <button type="button" id="prevBtn" class="btn-neutral" ${session.currentIndex === 0 ? "disabled" : ""}>上一題</button>
+            ${
+              isLast
+                ? `<button type="button" id="submitBtn" class="btn-primary" ${allAnswered ? "" : "disabled"}>交卷批改</button>`
+                : `<button type="button" id="nextBtn" class="btn-primary">下一題</button>`
+            }
+          </div>
+        </section>
+        ${renderToast()}
+      `;
+
+      document.getElementById("backBtn").addEventListener("click", () => {
+        clearFocus();
+        state.activeTrainerId = null;
+        state.mode = "morning";
+        saveState();
+        render();
+      });
+
+      app.querySelectorAll("[data-jump]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          clearFocus();
+          session.currentIndex = Number(btn.dataset.jump);
+          saveState();
+          render();
+        });
+      });
+
+      app.querySelectorAll("[data-opt]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          session.selections[session.currentIndex] = Number(btn.dataset.opt);
+          clearFocus();
+          saveState();
+          render();
+        });
+      });
+
+      const prevBtn = document.getElementById("prevBtn");
+      if (prevBtn) {
+        prevBtn.addEventListener("click", () => {
+          if (session.currentIndex > 0) {
+            clearFocus();
+            session.currentIndex -= 1;
+            saveState();
+            render();
+          }
+        });
+      }
+
+      const nextBtn = document.getElementById("nextBtn");
+      if (nextBtn) {
+        nextBtn.addEventListener("click", () => {
+          if (session.currentIndex < questions.length - 1) {
+            clearFocus();
+            session.currentIndex += 1;
+            saveState();
+            render();
+          }
+        });
+      }
+
+      const submitBtn = document.getElementById("submitBtn");
+      if (submitBtn) {
+        submitBtn.addEventListener("click", () => {
+          if (session.selections.every((v) => v !== null)) {
+            clearFocus();
+            session.submitted = true;
+            saveState();
+            render();
+          }
+        });
+      }
+    }
+
+    function render() {
+      if (!DAILY_DATA || !state) return;
+      if (!state.activeTrainerId) {
+        renderHome();
+        return;
+      }
+      const trainer = DAILY_DATA.trainers.find((t) => t.id === state.activeTrainerId);
+      if (!trainer) {
+        state.activeTrainerId = null;
+        renderHome();
+        return;
+      }
+      if (trainer.type === "reading") {
+        renderReadingTrainer(trainer);
+      } else {
+        renderQuizTrainer(trainer);
+      }
+    }
+
+    async function loadDailyData(isManual = false) {
+      try {
+        const res = await fetch(`./data/daily.json?t=${Date.now()}`, { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        DAILY_DATA = await res.json();
+        state = loadState(DAILY_DATA);
+        if (isManual) showToast(`已載入 ${DAILY_DATA.date} 最新題目`);
+        else render();
+      } catch (err) {
+        app.innerHTML = `
+          <div class="card">
+            <h1 style="font-size:16px">未能載入今日題目</h1>
+            <p class="meta" style="margin-top:8px">請確認網絡連線正常後再試（${escapeHtml(err.message)}）。</p>
+            <div style="margin-top:12px">
+              <button type="button" class="btn-primary" id="retryBtn">重試</button>
+            </div>
+          </div>
+        `;
+        document.getElementById("retryBtn").addEventListener("click", () => loadDailyData(true));
+      }
+    }
+
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("./sw.js").catch(() => {});
+      });
+    }
+
+    loadDailyData(false);
+  </script>
+</body>
+</html>

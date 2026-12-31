@@ -1,0 +1,56 @@
+name: Daily Japanese Trainer Update
+
+on:
+  schedule:
+    # 22:00 UTC = 06:00 HKT (Asia/Hong_Kong) every day including weekends
+    - cron: "0 22 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Hong_Kong
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check 2026-12-31 pause day
+        id: pause_check
+        run: |
+          TODAY=$(TZ=Asia/Hong_Kong date +%Y-%m-%d)
+          echo "Today (HKT): $TODAY"
+          if [ "$TODAY" = "2026-12-31" ]; then
+            echo "Paused for 2026-12-31 per PROMPT.md."
+            echo "paused=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "paused=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate daily 5 trainers payload
+        if: steps.pause_check.outputs.paused != 'true'
+        run: python3 scripts/generate_daily.py
+
+      - name: Commit and push updated data
+        if: steps.pause_check.outputs.paused != 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/daily.json history/auto.json history/wear.json
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          TODAY=$(TZ=Asia/Hong_Kong date +%Y-%m-%d)
+          git commit -m "chore: update daily quiz for ${TODAY}"
+          git push
