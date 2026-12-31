@@ -251,7 +251,7 @@ def validate_trivia(articles: list) -> None:
         a["body"] = body
 
 
-def retry_generate(name: str, fn, attempts: int = 3):
+def retry_generate(name: str, fn, attempts: int = 2):
     last_err = None
     for i in range(1, attempts + 1):
         try:
