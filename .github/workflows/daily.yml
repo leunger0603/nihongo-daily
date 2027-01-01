@@ -2,8 +2,8 @@ name: Daily Japanese Trainer Update
 
 on:
   schedule:
-    # 22:00 UTC = 06:00 HKT (Asia/Hong_Kong) every day including weekends
-    - cron: "0 22 * * *"
+    # 21:00 UTC = 05:00 HKT (Asia/Hong_Kong) every day
+    - cron: "0 21 * * *"
   workflow_dispatch:
 
 permissions:
@@ -27,24 +27,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Check 2026-12-31 pause day
-        id: pause_check
-        run: |
-          TODAY=$(TZ=Asia/Hong_Kong date +%Y-%m-%d)
-          echo "Today (HKT): $TODAY"
-          if [ "$TODAY" = "2026-12-31" ]; then
-            echo "Paused for 2026-12-31 per PROMPT.md."
-            echo "paused=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "paused=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Generate daily 5 trainers payload
-        if: steps.pause_check.outputs.paused != 'true'
         run: python3 scripts/generate_daily.py
 
       - name: Commit and push updated data
-        if: steps.pause_check.outputs.paused != 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
