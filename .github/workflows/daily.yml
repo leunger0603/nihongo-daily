@@ -2,7 +2,6 @@ name: Daily Japanese Trainer Update
 
 on:
   schedule:
-    # 22:00 UTC = 06:00 HKT (Asia/Hong_Kong) every day including weekends
     - cron: "0 22 * * *"
   workflow_dispatch:
 
@@ -12,8 +11,10 @@ permissions:
 jobs:
   generate:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       TZ: Asia/Hong_Kong
+      PYTHONUNBUFFERED: "1"
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'openrouter/free' }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -22,17 +23,12 @@ jobs:
       NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
       NVIDIA_MODEL: ${{ vars.NVIDIA_MODEL || 'nvidia/llama-3.1-nemotron-70b-instruct' }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
       - name: Generate daily 5 trainers payload
         run: python3 scripts/generate_daily.py
-
       - name: Commit and push updated data
         run: |
           git config user.name "github-actions[bot]"
