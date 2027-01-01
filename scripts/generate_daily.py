@@ -170,11 +170,16 @@ def call_cloudflare(prompt: str, temperature: float = 0.8) -> dict:
     }
     payload = _http_post(url, body, headers)
     result = payload.get("result") or {}
-    content = (result.get("response") or result.get("text") or "").strip()
+    # Handle different response shapes from Cloudflare Workers AI
+    raw = result.get("response") or result.get("text") or ""
+    if isinstance(raw, dict):
+        raw = raw.get("content") or raw.get("text") or json.dumps(raw)
+    content = str(raw).strip()
     if not content:
         choices = result.get("choices") or payload.get("choices") or []
-        if choices:
-            content = ((choices[0].get("message") or {}).get("content") or "").strip()
+        if choices and isinstance(choices, list) and len(choices) > 0:
+            msg = (choices[0].get("message") or {}) if isinstance(choices[0], dict) else {}
+            content = str(msg.get("content") or "").strip()
     if not content:
         raise RuntimeError(f"Cloudflare returned empty content: {json.dumps(payload)[:500]}")
     return extract_json_payload(content)
