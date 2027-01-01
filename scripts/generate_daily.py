@@ -62,20 +62,41 @@ def extract_section(prompt_text: str, start_marker: str, end_marker: str | None 
     return prompt_text[start:end].strip()
 
 
-def extract_json_payload(raw_text: str):
-    text = raw_text.strip()
-    fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", text)
-    if fence:
-        text = fence.group(1).strip()
+def extract_json_payload(raw_text: str) -> dict:
+    text = (raw_text or "").strip()
+    if not text:
+        raise ValueError("Empty text")
+
+    # Try direct parse first
     try:
         return json.loads(text)
     except json.JSONDecodeError:
         pass
-    first = text.find("{")
-    last = text.rfind("}")
-    if first != -1 and last != -1 and last > first:
-        return json.loads(text[first : last + 1])
-    raise ValueError(f"Could not parse JSON:\n{raw_text[:400]}")
+
+    # Try to find the first { ... } block
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        candidate = text[start:end + 1]
+        try:
+            return json.loads(candidate)
+        except json.JSONDecodeError:
+            pass
+
+    # Try to find array
+    start = text.find("[")
+    end = text.rfind("]")
+    if start != -1 and end != -1 and end > start:
+        candidate = text[start:end + 1]
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, list):
+                return {"questions": parsed}  # common pattern
+            return parsed
+        except json.JSONDecodeError:
+            pass
+
+    raise ValueError(f"Could not parse JSON:\n{text[:400]}")
 
 
 def _http_post(url: str, body: dict, headers: dict, timeout: int = 40) -> dict:
