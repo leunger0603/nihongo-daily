@@ -93,7 +93,7 @@ def _http_post(url: str, body: dict, headers: dict, timeout: int = 40) -> dict:
         raise RuntimeError(f"HTTP {e.code}: {err_body[:400]}") from e
 
 
-def call_openrouter(prompt: str, max_tokens: int = 1200) -> dict:
+def call_openrouter(prompt: str, max_tokens: int = 2000) -> dict:
     global TOTAL_PROMPT, TOTAL_COMPLETION
     url = "https://openrouter.ai/api/v1/chat/completions"
     body = {
@@ -187,7 +187,7 @@ def main() -> int:
     def gen_auto():
         avoid = "\n".join(f"- {x.get('stem','')} / {x.get('verb','')}" for x in recent_auto[-15:])
         prompt = make_prompt(auto_rules, f"近5日已出過（避免重複）：\n{avoid}" if avoid else "")
-        data = call_openrouter(prompt, max_tokens=1100)
+        data = call_openrouter(prompt, max_tokens=2000)
         validate_questions(data.get("questions", []))
         return {
             "id": "auto", "num": 1, "name": "自動/他動詞訓練員", "type": "quiz",
@@ -198,7 +198,7 @@ def main() -> int:
 
     def gen_trivia():
         prompt = make_prompt(trivia_rules, "生成 3 篇日本相關短文（N5-N4），每篇標題 + 日文（加振假名）。")
-        data = call_openrouter(prompt, max_tokens=1400)
+        data = call_openrouter(prompt, max_tokens=2000)
         return {
             "id": "trivia", "num": 2, "name": "日本瑣碎事訓練員", "type": "trivia",
             "subtitle": "3 篇 · N5-N4",
@@ -209,7 +209,7 @@ def main() -> int:
     def gen_wear():
         avoid = "\n".join(f"- {x.get('item','')} / {x.get('verb','')}" for x in recent_wear[-10:])
         prompt = make_prompt(wear_rules, f"近5日已出過：\n{avoid}" if avoid else "")
-        data = call_openrouter(prompt, max_tokens=1000)
+        data = call_openrouter(prompt, max_tokens=2000)
         validate_questions(data.get("questions", []))
         return {
             "id": "wear", "num": 3, "name": "日常穿戴日語訓練員", "type": "quiz",
@@ -220,7 +220,7 @@ def main() -> int:
 
     def gen_n4_pc():
         prompt = make_prompt(n4_pc_rules)
-        data = call_openrouter(prompt, max_tokens=1000)
+        data = call_openrouter(prompt, max_tokens=2000)
         validate_questions(data.get("questions", []))
         return {
             "id": "n4_pc", "num": 4, "name": "N4訓練員（受身/使役）", "type": "quiz",
@@ -231,7 +231,7 @@ def main() -> int:
 
     def gen_n4_keigo():
         prompt = make_prompt(n4_keigo_rules)
-        data = call_openrouter(prompt, max_tokens=1000)
+        data = call_openrouter(prompt, max_tokens=2000)
         validate_questions(data.get("questions", []))
         return {
             "id": "n4_keigo", "num": 5, "name": "N4訓練員（謙讓/尊敬）", "type": "quiz",
