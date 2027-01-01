@@ -114,7 +114,7 @@ def fetch_japan_headlines(limit: int = 20) -> list[str]:
     return headlines
 
 
-def _http_post(url: str, body: dict, headers: dict, timeout: int = 60) -> dict:
+def _http_post(url: str, body: dict, headers: dict, timeout: int = 30) -> dict:
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode("utf-8"),
@@ -217,20 +217,18 @@ if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN:
 if NVIDIA_API_KEY:
     PROVIDERS.append(("NVIDIA NIM", call_nvidia))
 
-
 def call_llm(prompt: str, temperature: float = 0.85) -> dict:
     if not PROVIDERS:
-        raise RuntimeError("No LLM provider credentials found. Set at least one of OPENROUTER_API_KEY, CLOUDFLARE_*, or NVIDIA_API_KEY.")
+        raise RuntimeError("No LLM provider credentials found.")
     last_err = None
     for name, fn in PROVIDERS:
         try:
-            print(f"  → trying {name}...", flush=True)
+            print(f"  → trying {name} at {dt.datetime.now(HK_TZ).strftime('%H:%M:%S')}...", flush=True)
             return fn(prompt, temperature=temperature)
         except Exception as exc:
             last_err = exc
-            print(f"  ✗ {name} failed: {exc}", flush=True)
+            print(f"  ✗ {name} failed at {dt.datetime.now(HK_TZ).strftime('%H:%M:%S')}: {exc}", flush=True)
     raise RuntimeError(f"All providers failed. Last error: {last_err}")
-
 
 def validate_questions(questions: list, expected_count: int = 5, check_auto: bool = False, check_wear: bool = False) -> None:
     if not isinstance(questions, list) or len(questions) != expected_count:
