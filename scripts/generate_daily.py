@@ -97,14 +97,15 @@ def call_openrouter(prompt: str, max_tokens: int = 2000) -> dict:
     global TOTAL_PROMPT, TOTAL_COMPLETION
     url = "https://openrouter.ai/api/v1/chat/completions"
     body = {
-        "model": OPENROUTER_MODEL,
-        "messages": [
-            {"role": "system", "content": "Return only valid JSON. No markdown, no explanation."},
-            {"role": "user", "content": prompt},
-        ],
-        "temperature": 0.7,
-        "max_tokens": max_tokens,
-        "response_format": {"type": "json_object"},
+    "model": OPENROUTER_MODEL,
+    "messages": [
+        {"role": "system", "content": "Return only valid JSON. No markdown, no explanation."},
+        {"role": "user", "content": prompt},
+    ],
+    "temperature": 0.7,
+    "max_tokens": max_tokens,
+    "response_format": {"type": "json_object"},
+    "reasoning": {"effort": "low"},
     }
     headers = {
         "Authorization": f"Bearer {OPENROUTER_API_KEY}",
