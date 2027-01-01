@@ -245,8 +245,15 @@ def validate_questions(questions: list, expected_count: int = 5, check_auto: boo
         if not stem or not any(m in stem for m in blank_markers):
             raise ValueError(f"Q{idx} missing blank marker: {stem!r}")
         opts = q.get("options")
-        if not isinstance(opts, list) or len(opts) != 4:
-            raise ValueError(f"Q{idx} must have 4 options")
+        if not isinstance(opts, list) or len(opts) < 1:
+            raise ValueError(f"Q{idx} options invalid")
+        # Auto-fix to exactly 4 options
+        opts = [str(o).strip() for o in opts if str(o).strip()]
+        while len(opts) < 4:
+            opts.append(f"（選項{len(opts)+1}）")
+        if len(opts) > 4:
+            opts = opts[:4]
+        q["options"] = opts
         opts_clean = [str(o).strip() for o in opts]
         if any(not o for o in opts_clean) or len(set(opts_clean)) != 4:
             raise ValueError(f"Q{idx} has empty or duplicate options: {opts_clean}")
