@@ -243,8 +243,9 @@ def validate_questions(questions: list, expected_count: int = 5, check_auto: boo
         if not isinstance(q, dict):
             raise ValueError(f"Q{idx} is not an object")
         stem = str(q.get("stem", "")).strip()
-        if not stem or ("（　）" not in stem and "(　)" not in stem and "（ ）" not in stem and "( )" not in stem):
-            raise ValueError(f"Q{idx} missing blank （　）: {stem}")
+        blank_markers = ["（　）", "(　)", "（ ）", "( )", "___", "____", "（）", "()"]
+        if not stem or not any(m in stem for m in blank_markers):
+            raise ValueError(f"Q{idx} missing blank marker: {stem!r}")
         opts = q.get("options")
         if not isinstance(opts, list) or len(opts) != 4:
             raise ValueError(f"Q{idx} must have 4 options")
@@ -303,6 +304,9 @@ def retry_generate(name: str, fn, attempts: int = 1):
         except Exception as exc:
             last_err = exc
             print(f"[{name}] attempt {i}/{attempts} failed: {exc}", flush=True)
+            # Try to show more context if available
+            if hasattr(exc, "__cause__") and exc.__cause__:
+                print(f"[{name}] cause: {exc.__cause__}", flush=True)
     raise RuntimeError(f"[{name}] failed after {attempts} attempts: {last_err}")
 
 
@@ -370,7 +374,9 @@ def main() -> int:
 {avoid}
 
 請生成今日嘅自動/他動詞訓練員 JSON。
-必須嚴格遵守所有規則。只返回 JSON，唔好有其他文字。"""
+必須嚴格遵守所有規則。只返回 JSON，唔好有其他文字。
+【格式強制要求】
+每題 stem 必須包含全形空白「（　）」。唔可以用其他符號代替。只返回有效 JSON。"""
         data = call_llm(prompt)
         validate_questions(data.get("questions", []), check_auto=True)
         return {
@@ -425,7 +431,9 @@ def main() -> int:
 {avoid}
 
 請生成今日嘅日常穿戴日語訓練員 JSON。
-必須嚴格遵守所有規則。只返回 JSON，唔好有其他文字。"""
+必須嚴格遵守所有規則。只返回 JSON，唔好有其他文字。
+【格式強制要求】
+每題 stem 必須包含全形空白「（　）」。唔可以用其他符號代替。只返回有效 JSON。"""
         data = call_llm(prompt)
         validate_questions(data.get("questions", []), check_wear=True)
         return {
@@ -444,7 +452,9 @@ def main() -> int:
 {n4_pc_rules}
 
 請生成今日嘅 N4訓練員（受身/使役）JSON。
-必須嚴格遵守所有規則。只返回 JSON，唔好有其他文字。"""
+必須嚴格遵守所有規則。只返回 JSON，唔好有其他文字。
+【格式強制要求】
+每題 stem 必須包含全形空白「（　）」。唔可以用其他符號代替。只返回有效 JSON。"""
         data = call_llm(prompt)
         validate_questions(data.get("questions", []))
         return {
@@ -463,7 +473,9 @@ def main() -> int:
 {n4_keigo_rules}
 
 請生成今日嘅 N4訓練員（謙讓/尊敬）JSON。
-必須嚴格遵守所有規則。只返回 JSON，唔好有其他文字。"""
+必須嚴格遵守所有規則。只返回 JSON，唔好有其他文字。
+【格式強制要求】
+每題 stem 必須包含全形空白「（　）」。唔可以用其他符號代替。只返回有效 JSON。"""
         data = call_llm(prompt)
         validate_questions(data.get("questions", []))
         return {
