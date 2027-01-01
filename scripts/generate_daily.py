@@ -97,15 +97,15 @@ def call_openrouter(prompt: str, max_tokens: int = 2000) -> dict:
     global TOTAL_PROMPT, TOTAL_COMPLETION
     url = "https://openrouter.ai/api/v1/chat/completions"
     body = {
-    "model": OPENROUTER_MODEL,
-    "messages": [
-        {"role": "system", "content": "Return only valid JSON. No markdown, no explanation."},
-        {"role": "user", "content": prompt},
-    ],
-    "temperature": 0.7,
-    "max_tokens": max_tokens,
-    "response_format": {"type": "json_object"},
-    "reasoning": {"effort": "low"},
+        "model": OPENROUTER_MODEL,
+        "messages": [
+            {"role": "system", "content": "Return only valid JSON. No markdown, no explanation."},
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0.7,
+        "max_tokens": max_tokens,
+        "response_format": {"type": "json_object"},
+        "reasoning": {"effort": "low"},
     }
     headers = {
         "Authorization": f"Bearer {OPENROUTER_API_KEY}",
@@ -124,9 +124,17 @@ def call_openrouter(prompt: str, max_tokens: int = 2000) -> dict:
     choices = payload.get("choices") or []
     if not choices:
         raise RuntimeError("No choices returned")
-    content = ((choices[0].get("message") or {}).get("content") or "").strip()
+
+    message = choices[0].get("message") or {}
+    content = (message.get("content") or "").strip()
+
+    # Fallback: some models put the answer in reasoning / reasoning_content
     if not content:
-        raise RuntimeError("Empty content")
+        content = (message.get("reasoning") or message.get("reasoning_content") or "").strip()
+
+    if not content:
+        raise RuntimeError(f"Empty content. Message keys: {list(message.keys())}")
+
     return extract_json_payload(content)
 
 
