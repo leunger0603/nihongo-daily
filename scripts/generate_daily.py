@@ -2,7 +2,7 @@
 """
 Daily generator for 日語肥欣訓練 (GitHub Actions runner).
 Uses Python 3 stdlib only. Reads PROMPT.md as the single source of truth,
-calls Gemini API to generate all 5 active trainers' daily payloads,
+calls free non-Chinese LLM providers with automatic fallback,
 validates strict formatting/uniqueness rules, writes data/daily.json,
 and maintains rolling 5-day history logs for auto and wear trainers.
 """
@@ -27,10 +27,17 @@ AUTO_HISTORY_PATH = ROOT / "history" / "auto.json"
 WEAR_HISTORY_PATH = ROOT / "history" / "wear.json"
 
 HK_TZ = ZoneInfo("Asia/Hong_Kong")
+
+# Provider credentials (all optional; at least one must be set)
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "openrouter/free").strip() or "openrouter/free"
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+
+CLOUDFLARE_ACCOUNT_ID = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+CLOUDFLARE_API_TOKEN = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
+CLOUDFLARE_MODEL = os.environ.get("CLOUDFLARE_MODEL", "@cf/meta/llama-3.3-70b-instruct-fp8-fast").strip()
+
+NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
+NVIDIA_MODEL = os.environ.get("NVIDIA_MODEL", "nvidia/llama-3.1-nemotron-70b-instruct").strip()
 
 AUTO_VOCAB = {
     "開く", "開ける", "閉まる", "閉める",
@@ -107,37 +114,38 @@ def fetch_japan_headlines(limit: int = 20) -> list[str]:
     return headlines
 
 
+def _http_post(url: str, body: dict, headers: dict, timeout: int = 60) -> dict:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"HTTP {e.code}: {err_body[:500]}") from e
+
+
 def call_openrouter(prompt: str, temperature: float = 0.8) -> dict:
     url = "https://openrouter.ai/api/v1/chat/completions"
-    body: dict = {
+    body = {
         "model": OPENROUTER_MODEL,
         "messages": [
-            {
-                "role": "system",
-                "content": "You are a strict JSON generator. Return ONLY valid JSON with no markdown commentary.",
-            },
+            {"role": "system", "content": "You are a strict JSON generator. Return ONLY valid JSON with no markdown commentary."},
             {"role": "user", "content": prompt},
         ],
         "temperature": temperature,
     }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-            "Content-Type": "application/json",
-            "HTTP-Referer": "https://leunger0603.github.io/nihongo-daily/",
-            "X-Title": "nihongo-daily",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        err_body = e.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"OpenRouter API HTTP {e.code}: {err_body[:500]}") from e
-
+    headers = {
+        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://leunger0603.github.io/nihongo-daily/",
+        "X-Title": "nihongo-daily",
+    }
+    payload = _http_post(url, body, headers)
     choices = payload.get("choices") or []
     if not choices:
         raise RuntimeError(f"OpenRouter returned no choices: {json.dumps(payload)[:500]}")
@@ -147,46 +155,81 @@ def call_openrouter(prompt: str, temperature: float = 0.8) -> dict:
     return extract_json_payload(content)
 
 
-def call_gemini(prompt: str, use_search: bool = False, temperature: float = 0.85) -> dict:
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
-    body: dict = {
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "temperature": temperature,
-        },
+def call_cloudflare(prompt: str, temperature: float = 0.8) -> dict:
+    url = f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/run/{CLOUDFLARE_MODEL}"
+    body = {
+        "messages": [
+            {"role": "system", "content": "You are a strict JSON generator. Return ONLY valid JSON with no markdown commentary."},
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": temperature,
     }
-    if use_search:
-        body["tools"] = [{"google_search": {}}]
-    else:
-        body["generationConfig"]["responseMimeType"] = "application/json"
-
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        err_body = e.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Gemini API HTTP {e.code}: {err_body[:500]}") from e
-
-    candidates = payload.get("candidates") or []
-    if not candidates:
-        raise RuntimeError(f"Gemini returned no candidates: {json.dumps(payload)[:500]}")
-    parts = (candidates[0].get("content") or {}).get("parts") or []
-    text = "".join(p.get("text", "") for p in parts).strip()
-    if not text:
-        raise RuntimeError("Gemini returned empty text.")
-    return extract_json_payload(text)
+    headers = {
+        "Authorization": f"Bearer {CLOUDFLARE_API_TOKEN}",
+        "Content-Type": "application/json",
+    }
+    payload = _http_post(url, body, headers)
+    # Cloudflare Workers AI returns {"result": {"response": "..."}} or similar
+    result = payload.get("result") or {}
+    content = (result.get("response") or result.get("text") or "").strip()
+    if not content:
+        # Some models return choices-style
+        choices = result.get("choices") or payload.get("choices") or []
+        if choices:
+            content = ((choices[0].get("message") or {}).get("content") or "").strip()
+    if not content:
+        raise RuntimeError(f"Cloudflare returned empty content: {json.dumps(payload)[:500]}")
+    return extract_json_payload(content)
 
 
-def call_llm(prompt: str, use_search: bool = False, temperature: float = 0.85) -> dict:
-    if OPENROUTER_API_KEY:
-        return call_openrouter(prompt, temperature=temperature)
-    return call_gemini(prompt, use_search=use_search, temperature=temperature)
+def call_nvidia(prompt: str, temperature: float = 0.8) -> dict:
+    url = "https://integrate.api.nvidia.com/v1/chat/completions"
+    body = {
+        "model": NVIDIA_MODEL,
+        "messages": [
+            {"role": "system", "content": "You are a strict JSON generator. Return ONLY valid JSON with no markdown commentary."},
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": temperature,
+        "max_tokens": 4096,
+    }
+    headers = {
+        "Authorization": f"Bearer {NVIDIA_API_KEY}",
+        "Content-Type": "application/json",
+    }
+    payload = _http_post(url, body, headers)
+    choices = payload.get("choices") or []
+    if not choices:
+        raise RuntimeError(f"NVIDIA returned no choices: {json.dumps(payload)[:500]}")
+    content = ((choices[0].get("message") or {}).get("content") or "").strip()
+    if not content:
+        raise RuntimeError("NVIDIA returned empty content.")
+    return extract_json_payload(content)
+
+
+# Ordered fallback list: first available provider is tried first
+PROVIDERS = []
+
+if OPENROUTER_API_KEY:
+    PROVIDERS.append(("OpenRouter", call_openrouter))
+if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN:
+    PROVIDERS.append(("Cloudflare", call_cloudflare))
+if NVIDIA_API_KEY:
+    PROVIDERS.append(("NVIDIA NIM", call_nvidia))
+
+
+def call_llm(prompt: str, temperature: float = 0.85) -> dict:
+    if not PROVIDERS:
+        raise RuntimeError("No LLM provider credentials found. Set at least one of OPENROUTER_API_KEY, CLOUDFLARE_*, or NVIDIA_API_KEY.")
+    last_err = None
+    for name, fn in PROVIDERS:
+        try:
+            print(f"  → trying {name}...", flush=True)
+            return fn(prompt, temperature=temperature)
+        except Exception as exc:
+            last_err = exc
+            print(f"  ✗ {name} failed: {exc}", flush=True)
+    raise RuntimeError(f"All providers failed. Last error: {last_err}")
 
 
 def validate_questions(questions: list, expected_count: int = 5, check_auto: bool = False, check_wear: bool = False) -> None:
@@ -222,14 +265,10 @@ def validate_questions(questions: list, expected_count: int = 5, check_auto: boo
             if verb in seen_verbs:
                 raise ValueError(f"Duplicate target verb in wear quiz: {verb}")
             seen_verbs.add(verb)
-            # Check forbidden とる+はずす co-occurrence
-            if any("と" in o for o in opts_clean) and any("はず" in o for o in opts_clean):
-                # More targeted check: only reject if both base verbs clearly appear
-                has_toru = any(re.search(r"^(とる|とります|とりました|とって|とった|とっている|とっています)$", o) for o in opts_clean)
-                has_hazusu = any(re.search(r"^(はずす|はずします|はずしました|はずして|はずした|はずしている|はずしています)$", o) for o in opts_clean)
-                if has_toru and has_hazusu:
-                    raise ValueError(f"Q{idx} illegally puts とる and はずす together: {opts_clean}")
-        # Normalize question number & options
+            has_toru = any(re.search(r"^(とる|とります|とりました|とって|とった|とっている|とっています)$", o) for o in opts_clean)
+            has_hazusu = any(re.search(r"^(はずす|はずします|はずしました|はずして|はずした|はずしている|はずしています)$", o) for o in opts_clean)
+            if has_toru and has_hazusu:
+                raise ValueError(f"Q{idx} illegally puts とる and はずす together: {opts_clean}")
         q["num"] = idx
         q["stem"] = stem
         q["options"] = opts_clean
@@ -258,7 +297,7 @@ def retry_generate(name: str, fn, attempts: int = 2):
             return fn()
         except Exception as exc:
             last_err = exc
-            print(f"[{name}] attempt {i}/{attempts} failed: {exc}", file=sys.stderr)
+            print(f"[{name}] attempt {i}/{attempts} failed: {exc}", flush=True)
     raise RuntimeError(f"[{name}] failed after {attempts} attempts: {last_err}")
 
 
@@ -281,7 +320,7 @@ def prune_history(entries: list, today_str: str) -> list:
 
 def append_history(entries: list, today_str: str, items: list) -> list:
     today = dt.date.fromisoformat(today_str)
-    cutoff = today - dt.timedelta(days=4)  # keep total <= 5 days including today
+    cutoff = today - dt.timedelta(days=4)
     kept = []
     for entry in entries:
         if not isinstance(entry, dict):
@@ -297,20 +336,17 @@ def append_history(entries: list, today_str: str, items: list) -> list:
 
 
 def main() -> int:
-    if not OPENROUTER_API_KEY and not GEMINI_API_KEY:
-        print("ERROR: Neither OPENROUTER_API_KEY nor GEMINI_API_KEY is set in GitHub Secrets.", file=sys.stderr)
-        print("Add OPENROUTER_API_KEY (recommended for Hong Kong) in Settings -> Secrets and variables -> Actions.", file=sys.stderr)
+    if not PROVIDERS:
+        print("ERROR: No LLM provider credentials found.", file=sys.stderr)
+        print("Set at least one of: OPENROUTER_API_KEY, CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN, or NVIDIA_API_KEY", file=sys.stderr)
         return 1
 
-    provider_name = f"OpenRouter ({OPENROUTER_MODEL})" if OPENROUTER_API_KEY else f"Gemini ({GEMINI_MODEL})"
+    provider_names = [name for name, _ in PROVIDERS]
+    print(f"Available providers (in order): {', '.join(provider_names)}", flush=True)
 
     now_hk = dt.datetime.now(HK_TZ)
     today_str = now_hk.strftime("%Y-%m-%d")
     time_str = now_hk.strftime("%H:%M HKT")
-
-    if today_str == "2026-12-31":
-        print("2026-12-31 暫停一日：按規則唔準備、唔發放任何訓練內容。")
-        return 0
 
     prompt_text = PROMPT_PATH.read_text(encoding="utf-8")
     common_rules = extract_section(prompt_text, "【共通交付】", "【1. 自動/他動詞訓練員】")
@@ -372,14 +408,12 @@ def main() -> int:
 
     # 2. 日本瑣碎事訓練員
     def gen_trivia():
-        news_block = ""
-        if OPENROUTER_API_KEY:
-            headlines = fetch_japan_headlines(limit=20)
-            if not headlines:
-                raise RuntimeError("No Japan headlines returned from Google News JP RSS.")
-            news_block = "\n【今日日本真實新聞標題（必須從中揀 3 則唔同主題，客觀重寫，唔好編造）】\n" + "\n".join(headlines) + "\n"
+        headlines = fetch_japan_headlines(limit=20)
+        if not headlines:
+            raise RuntimeError("No Japan headlines returned from Google News JP RSS.")
+        news_block = "\n【今日日本真實新聞標題（必須從中揀 3 則唔同主題，客觀重寫，唔好編造）】\n" + "\n".join(headlines) + "\n"
         p = f"""今日日期（香港時間）：{today_str}
-你只負責執行「2. 日本瑣碎事訓練員」呢次任務。{"請根據下面嘅真實日本新聞標題，揀 3 則唔同主題，再用 N5～N4 簡單日文客觀重寫。" if news_block else "請利用 Google Search 搜尋日本最新真實近況、有趣瑣碎事或網上話題，揀 3 則唔同主題，再用 N5～N4 簡單日文客觀重寫。"}
+你只負責執行「2. 日本瑣碎事訓練員」呢次任務。請根據下面嘅真實日本新聞標題，揀 3 則唔同主題，再用 N5～N4 簡單日文客觀重寫。
 {news_block}
 {trivia_rules}
 
@@ -398,7 +432,7 @@ def main() -> int:
   ]
 }}
 必須剛好 3 篇。"""
-        data = call_llm(p, use_search=(not OPENROUTER_API_KEY), temperature=0.7)
+        data = call_llm(p, temperature=0.7)
         validate_trivia(data.get("articles"))
         return {
             "id": "trivia",
@@ -458,7 +492,7 @@ def main() -> int:
             ],
         }
 
-    # 4. N4訓練員（受身/使役）— morning 5 + optional mixed 5
+    # 4. N4訓練員（受身/使役）
     def gen_n4_pc():
         p = f"""今日日期（香港時間）：{today_str}
 你只負責執行「4. N4訓練員（受身/使役）」呢次任務。請一次過預備朝早 5 題同可選嘅混合式 5 題（前端會等用戶改完朝早 5 題先問佢使唔使做混合式）。
@@ -558,7 +592,7 @@ def main() -> int:
             ],
         }
 
-    print(f"Generating daily payload for {today_str} using {provider_name}...")
+    print(f"Generating daily payload for {today_str}...", flush=True)
     auto_trainer = retry_generate("auto", gen_auto)
     trivia_trainer = retry_generate("trivia", gen_trivia)
     wear_trainer = retry_generate("wear", gen_wear)
@@ -593,7 +627,7 @@ def main() -> int:
     save_json(AUTO_HISTORY_PATH, new_auto_history)
     save_json(WEAR_HISTORY_PATH, new_wear_history)
 
-    print(f"Successfully generated {DAILY_PATH} for {today_str}!")
+    print(f"Successfully generated {DAILY_PATH} for {today_str}!", flush=True)
     return 0
 
 
