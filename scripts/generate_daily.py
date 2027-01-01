@@ -210,15 +210,13 @@ def call_nvidia(prompt: str, temperature: float = 0.8) -> dict:
     return extract_json_payload(content)
 
 
-# Ordered fallback list: Cloudflare first (usually faster), then NVIDIA, then OpenRouter
+# Only OpenRouter (free models)
 PROVIDERS = []
 
-if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN:
-    PROVIDERS.append(("Cloudflare", call_cloudflare))
-if NVIDIA_API_KEY:
-    PROVIDERS.append(("NVIDIA NIM", call_nvidia))
 if OPENROUTER_API_KEY:
     PROVIDERS.append(("OpenRouter", call_openrouter))
+else:
+    raise RuntimeError("OPENROUTER_API_KEY is required.")
 
 
 def call_llm(prompt: str, temperature: float = 0.85) -> dict:
