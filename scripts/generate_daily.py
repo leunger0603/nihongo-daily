@@ -270,24 +270,36 @@ def call_provider(provider: dict, prompt: str, max_tokens: int = 4096, temperatu
     return extract_json_payload(content)
 
 
+DEAD_PROVIDERS: set[str] = set()
+
+
 def call_with_fallback(task_name: str, providers: list[dict], prompt: str, validator, max_tokens: int = 4096, temperature: float = 0.7):
     errors: list[str] = []
-    for idx, provider in enumerate(providers):
+    active = [p for p in providers if p["name"] not in DEAD_PROVIDERS] or providers
+    for idx, provider in enumerate(active):
         for attempt in range(1, 3):
             try:
                 data = call_provider(provider, prompt, max_tokens=max_tokens, temperature=temperature)
                 return validator(data)
             except Exception as e:
-                err_msg = f"{provider['name']} (try {attempt}): {e}"
+                err_str = str(e)
+                err_msg = f"{provider['name']} (try {attempt}): {err_str}"
                 errors.append(err_msg)
                 print(f"    [{task_name}] retry/fallback after error: {err_msg}", flush=True)
-                # Don't waste a second try on permanent model-not-found or auth errors
-                if any(code in str(e) for code in ("HTTP 401", "HTTP 403", "HTTP 404")):
+                # Don't waste retries on permanent errors; skip rate-limited models for the rest of this run
+                if any(code in err_str for code in ("HTTP 401", "HTTP 403", "HTTP 404")):
+                    DEAD_PROVIDERS.add(provider["name"])
                     break
+                if "HTTP 429" in err_str:
+                    if attempt == 2:
+                        DEAD_PROVIDERS.add(provider["name"])
+                    else:
+                        time.sleep(2)
+                    continue
                 if attempt == 1:
-                    time.sleep(3 if "HTTP 429" in str(e) else 1.5)
-        if idx < len(providers) - 1:
-            time.sleep(1)
+                    time.sleep(1.5)
+        if idx < len(active) - 1:
+            time.sleep(0.5)
     raise RuntimeError(f"[{task_name}] all providers failed:\n" + "\n".join(errors[-6:]))
 
 
@@ -310,6 +322,8 @@ def normalize_and_shuffle_questions(
         stem = stem.replace("()", "（　）").replace("( )", "（　）").replace("(　)", "（　）").replace("（ ）", "（　）")
         if "（　）" not in stem:
             raise ValueError(f"Q{i} missing blank （　）: {stem!r}")
+        if not re.search(r"[\u3040-\u30ff]", stem):
+            raise ValueError(f"Q{i} stem must be Japanese (contains no kana): {stem!r}")
 
         opts = q.get("options")
         if not isinstance(opts, list) or len(opts) != 4:
@@ -549,9 +563,9 @@ def main() -> int:
 {n4_keigo_rules}
 
 補充限定 10 組敬語動詞：来る、帰る、食べる・飲む、する、行く、いる、見る、言う、知る、聞く（區分「問／請教」同「聽」）。
-5 題內謙讓語同尊敬語都要有；混合辭書形、て形、ます形或過去式；漢字旁邊唔好加平假名；題幹唔好寫明尊敬語定謙讓語。
+5 題內謙讓語同尊敬語都要有；混合辭書形、て形、ます形或過去式；漢字旁邊唔好加平假名；題幹必須係純日文句子（唔好用中文描述情境），亦唔好寫明尊敬語定謙讓語。
 只輸出 JSON，格式：
-{{"opening":"一句短廣東話開場","questions":[{{"num":1,"stem":"有情境日文句留（　）","options":["選項1","選項2","選項3","選項4"],"answer":0}}]}}"""
+{{"opening":"一句短廣東話開場","questions":[{{"num":1,"stem":"純日文有情境句留（　）","options":["選項1","選項2","選項3","選項4"],"answer":0}}]}}"""
         def check(data):
             qs = normalize_and_shuffle_questions(data.get("questions"), 5)
             return {
