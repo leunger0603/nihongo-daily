@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
 Daily generator for 日語肥欣訓練.
-Builds on user's OpenRouter + token-tracking setup with:
-- Automatic retry & fallback (OpenRouter configured model -> openrouter/free -> Cloudflare -> NVIDIA)
-- Correct index.html schema (trivia uses type="reading" & articles[], n4_pc includes mixedQuestions[])
-- Real recent Japan headlines from Google News JP RSS (free, no key)
-- Strict JSON & rule validation (no fake placeholder options, no verb leak in stem, option shuffling)
+Fixes over previous run:
+- extract_json_payload() picks the BEST/LAST complete JSON object (not a 1-item draft inside reasoning text)
+- Uses feedback hint on retries when validation fails
+- Pre-selects 5 distinct target verbs for auto & wear (weighted + history-aware) so duplicates never happen
+- Bounds/disables excessive reasoning tokens on OpenRouter/NVIDIA and falls back cleanly to Cloudflare Workers AI
+- Rejects non-Japanese quiz stems and enforces PROMPT.md rules strictly
 """
 
 from __future__ import annotations
@@ -41,23 +42,26 @@ CLOUDFLARE_MODEL = os.environ.get("CLOUDFLARE_MODEL", "@cf/meta/llama-3.3-70b-in
 NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
 NVIDIA_MODEL = os.environ.get("NVIDIA_MODEL", "nvidia/llama-3.1-nemotron-70b-instruct").strip()
 
-AUTO_VOCAB = {
-    "開く", "開ける", "閉まる", "閉める",
-    "つく", "つける", "きえる", "けす",
-    "始まる", "始める", "終わる", "終える",
-    "入る", "入れる", "出る", "出す",
-    "決まる", "決める", "落ちる", "落とす",
-    "変わる", "変える", "壊れる", "壊す",
-    "破れる", "破る", "割れる", "割る",
-    "届く", "届ける", "送る",
+AUTO_PRIORITY = [
+    "変わる", "変える", "割れる", "割る", "届く", "届ける", "送る",
+    "落ちる", "落とす", "壊れる", "壊す", "破れる", "破る",
     "止まる", "止める", "起きる", "起こす",
-}
+]
+AUTO_OTHER = [
+    "開く", "開ける", "閉まる", "閉める", "つく", "つける", "きえる", "けす",
+    "始まる", "始める", "終わる", "終える", "入る", "入れる", "出る", "出す",
+    "決まる", "決める",
+]
+AUTO_VOCAB = set(AUTO_PRIORITY) | set(AUTO_OTHER)
 
-WEAR_VOCAB = {"きる", "はく", "かぶる", "つける", "かける", "はおる", "ぬぐ", "とる", "はずす"}
+WEAR_WEAR = ["きる", "はく", "かぶる", "つける", "かける", "はおる"]
+WEAR_REMOVE = ["ぬぐ", "はずす", "とる"]
+WEAR_VOCAB = set(WEAR_WEAR) | set(WEAR_REMOVE)
 
 # Token tracking
 TOTAL_PROMPT = 0
 TOTAL_COMPLETION = 0
+DEAD_PROVIDERS: set[str] = set()
 
 
 def load_json(path: Path, default):
@@ -86,16 +90,16 @@ def extract_section(prompt_text: str, start_marker: str, end_marker: str | None 
     return prompt_text[start:end].strip()
 
 
-def extract_json_payload(raw_text: str) -> dict:
+def extract_json_payload(raw_text: str, preferred_keys: tuple[str, ...] = ("questions", "articles", "items")) -> dict:
+    """
+    Parse JSON from model output. When reasoning text contains draft examples,
+    prefer the LAST valid JSON object that contains expected keys with the largest list length.
+    """
     text = (raw_text or "").strip()
     if not text:
         raise ValueError("Empty text")
 
-    # Strip markdown code fences if present
-    fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", text)
-    if fence:
-        text = fence.group(1).strip()
-
+    # Fast path: clean direct JSON
     try:
         parsed = json.loads(text)
         if isinstance(parsed, dict):
@@ -105,22 +109,47 @@ def extract_json_payload(raw_text: str) -> dict:
     except json.JSONDecodeError:
         pass
 
-    # Find first complete JSON object using raw_decode
-    decoder = json.JSONDecoder()
-    for idx, ch in enumerate(text):
-        if ch == "{":
-            try:
-                obj, _ = decoder.raw_decode(text[idx:])
-                if isinstance(obj, dict):
-                    return obj
-            except json.JSONDecodeError:
-                continue
+    # Prefer fenced ```json ... ``` blocks from last to first
+    fences = re.findall(r"```(?:json)?\s*([\s\S]*?)```", text)
+    for block in reversed(fences):
+        try:
+            parsed = json.loads(block.strip())
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            continue
 
-    # Fallback: try largest { ... } span
-    start = text.find("{")
-    end = text.rfind("}")
-    if start != -1 and end != -1 and end > start:
-        return json.loads(text[start : end + 1])
+    # Scan all decodable top-level JSON objects in text
+    decoder = json.JSONDecoder()
+    candidates: list[dict] = []
+    idx = 0
+    while idx < len(text):
+        pos = text.find("{", idx)
+        if pos == -1:
+            break
+        try:
+            obj, end_pos = decoder.raw_decode(text, pos)
+            if isinstance(obj, dict):
+                candidates.append(obj)
+                idx = end_pos
+                continue
+        except json.JSONDecodeError:
+            pass
+        idx = pos + 1
+
+    if candidates:
+        def score(obj: dict) -> tuple[int, int, int]:
+            has_key = int(any(k in obj for k in preferred_keys))
+            max_len = 0
+            for k in preferred_keys:
+                v = obj.get(k)
+                if isinstance(v, list):
+                    max_len = max(max_len, len(v))
+            return (has_key, max_len, len(json.dumps(obj, ensure_ascii=False)))
+
+        # Keep order tie-breaking toward the LAST matching candidate
+        best = max(enumerate(candidates), key=lambda pair: (score(pair[1]), pair[0]))[1]
+        return best
 
     raise ValueError(f"Could not parse JSON:\n{text[:400]}")
 
@@ -157,6 +186,53 @@ def fetch_japan_headlines(limit: int = 18) -> list[str]:
     return headlines
 
 
+def pick_auto_verbs(recent_auto: list[dict], count: int = 5) -> list[str]:
+    recent_counts: dict[str, int] = {}
+    for item in recent_auto:
+        v = str(item.get("verb") or "").strip()
+        if v:
+            recent_counts[v] = recent_counts.get(v, 0) + 1
+
+    # Weighted pool: priority verbs get 2 tickets, others 1; recently used verbs down-weighted
+    pool: list[str] = []
+    for v in AUTO_PRIORITY:
+        weight = max(1, 3 - recent_counts.get(v, 0))
+        pool.extend([v] * weight)
+    for v in AUTO_OTHER:
+        if recent_counts.get(v, 0) == 0:
+            pool.append(v)
+
+    chosen: list[str] = []
+    while len(chosen) < count and pool:
+        pick = random.choice(pool)
+        if pick not in chosen:
+            chosen.append(pick)
+        pool = [x for x in pool if x != pick]
+    # Safety fill if needed
+    remaining = [v for v in AUTO_PRIORITY + AUTO_OTHER if v not in chosen]
+    random.shuffle(remaining)
+    chosen.extend(remaining[: count - len(chosen)])
+    return chosen
+
+
+def pick_wear_verbs(recent_wear: list[dict], count: int = 5) -> list[str]:
+    recent_counts: dict[str, int] = {}
+    for item in recent_wear:
+        v = str(item.get("verb") or "").strip()
+        if v:
+            recent_counts[v] = recent_counts.get(v, 0) + 1
+
+    # Mix 3 wear verbs + 2 remove verbs (only one of はずす / とる per day)
+    wear_sorted = sorted(WEAR_WEAR, key=lambda v: (recent_counts.get(v, 0), random.random()))
+    acc_remove = random.choice(["はずす", "とる"])
+    remove_candidates = ["ぬぐ", acc_remove]
+    random.shuffle(remove_candidates)
+
+    chosen = wear_sorted[:3] + remove_candidates[:2]
+    random.shuffle(chosen)
+    return chosen[:count]
+
+
 def build_providers() -> list[dict]:
     providers: list[dict] = []
     if OPENROUTER_API_KEY:
@@ -171,7 +247,8 @@ def build_providers() -> list[dict]:
                 "X-Title": "nihongo-daily",
             },
             "supports_json_mode": True,
-            "supports_reasoning": True,
+            "reasoning_param": {"effort": "none"},
+            "max_retries": 2,
         })
         if OPENROUTER_MODEL != "openrouter/free":
             providers.append({
@@ -185,7 +262,8 @@ def build_providers() -> list[dict]:
                     "X-Title": "nihongo-daily",
                 },
                 "supports_json_mode": True,
-                "supports_reasoning": True,
+                "reasoning_param": {"effort": "none"},
+                "max_retries": 2,
             })
 
     if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN:
@@ -198,7 +276,8 @@ def build_providers() -> list[dict]:
                 "Content-Type": "application/json",
             },
             "supports_json_mode": False,
-            "supports_reasoning": False,
+            "reasoning_param": None,
+            "max_retries": 3,
         })
 
     if NVIDIA_API_KEY:
@@ -211,7 +290,8 @@ def build_providers() -> list[dict]:
                 "Content-Type": "application/json",
             },
             "supports_json_mode": False,
-            "supports_reasoning": False,
+            "reasoning_param": {"effort": "none"},
+            "max_retries": 2,
         })
 
     return providers
@@ -222,7 +302,7 @@ def call_provider(provider: dict, prompt: str, max_tokens: int = 4096, temperatu
     body: dict = {
         "model": provider["model"],
         "messages": [
-            {"role": "system", "content": "Return only valid JSON. No markdown, no explanation."},
+            {"role": "system", "content": "Return ONLY a single valid JSON object. No markdown, no thinking preamble, no explanation."},
             {"role": "user", "content": prompt},
         ],
         "temperature": temperature,
@@ -230,13 +310,12 @@ def call_provider(provider: dict, prompt: str, max_tokens: int = 4096, temperatu
     }
     if provider.get("supports_json_mode"):
         body["response_format"] = {"type": "json_object"}
-    if provider.get("supports_reasoning"):
-        body["reasoning"] = {"effort": "low"}
+    if provider.get("reasoning_param"):
+        body["reasoning"] = provider["reasoning_param"]
 
     try:
         payload = _http_post(provider["url"], body, provider["headers"])
     except RuntimeError as e:
-        # Retry once without optional response_format/reasoning if provider rejects them (HTTP 400/422)
         msg = str(e)
         if ("HTTP 400" in msg or "HTTP 422" in msg) and ("response_format" in body or "reasoning" in body):
             body.pop("response_format", None)
@@ -258,11 +337,8 @@ def call_provider(provider: dict, prompt: str, max_tokens: int = 4096, temperatu
 
     message = choices[0].get("message") or {}
     content = (message.get("content") or "").strip()
-
-    # Fallback: some reasoning models place JSON inside reasoning / reasoning_content
     if not content:
         content = (message.get("reasoning") or message.get("reasoning_content") or "").strip()
-
     if not content:
         finish = choices[0].get("finish_reason")
         raise RuntimeError(f"Empty content (finish_reason={finish}, keys={list(message.keys())})")
@@ -270,34 +346,41 @@ def call_provider(provider: dict, prompt: str, max_tokens: int = 4096, temperatu
     return extract_json_payload(content)
 
 
-DEAD_PROVIDERS: set[str] = set()
-
-
-def call_with_fallback(task_name: str, providers: list[dict], prompt: str, validator, max_tokens: int = 4096, temperature: float = 0.7):
+def call_with_fallback(
+    task_name: str,
+    providers: list[dict],
+    prompt: str,
+    validator,
+    max_tokens: int = 4096,
+    temperature: float = 0.7,
+):
     errors: list[str] = []
     active = [p for p in providers if p["name"] not in DEAD_PROVIDERS] or providers
     for idx, provider in enumerate(active):
-        for attempt in range(1, 3):
+        last_feedback = ""
+        retries = int(provider.get("max_retries", 2))
+        for attempt in range(1, retries + 1):
+            cur_prompt = prompt if not last_feedback else f"{prompt}\n\n【修正提示】上一次輸出唔合格：{last_feedback}\n請修正並只輸出完整有效 JSON。"
             try:
-                data = call_provider(provider, prompt, max_tokens=max_tokens, temperature=temperature)
+                data = call_provider(provider, cur_prompt, max_tokens=max_tokens, temperature=temperature)
                 return validator(data)
             except Exception as e:
                 err_str = str(e)
                 err_msg = f"{provider['name']} (try {attempt}): {err_str}"
                 errors.append(err_msg)
                 print(f"    [{task_name}] retry/fallback after error: {err_msg}", flush=True)
-                # Don't waste retries on permanent errors; skip rate-limited models for the rest of this run
                 if any(code in err_str for code in ("HTTP 401", "HTTP 403", "HTTP 404")):
                     DEAD_PROVIDERS.add(provider["name"])
                     break
                 if "HTTP 429" in err_str:
-                    if attempt == 2:
+                    if attempt == retries:
                         DEAD_PROVIDERS.add(provider["name"])
                     else:
                         time.sleep(2)
                     continue
-                if attempt == 1:
-                    time.sleep(1.5)
+                last_feedback = err_str[:220]
+                if attempt < retries:
+                    time.sleep(1.0)
         if idx < len(active) - 1:
             time.sleep(0.5)
     raise RuntimeError(f"[{task_name}] all providers failed:\n" + "\n".join(errors[-6:]))
@@ -310,7 +393,9 @@ def normalize_and_shuffle_questions(
     check_wear: bool = False,
 ) -> list[dict]:
     if not isinstance(raw_questions, list) or len(raw_questions) != expected:
-        raise ValueError(f"Expected {expected} questions, got {len(raw_questions) if isinstance(raw_questions, list) else type(raw_questions).__name__}")
+        raise ValueError(
+            f"Expected {expected} questions, got {len(raw_questions) if isinstance(raw_questions, list) else type(raw_questions).__name__}"
+        )
 
     cleaned: list[dict] = []
     seen_verbs: set[str] = set()
@@ -343,9 +428,8 @@ def normalize_and_shuffle_questions(
             raise ValueError(f"Q{i} answer out of range 0..3: {ans}")
 
         correct_text = opts_clean[ans]
-
-        # Enforce "題幹唔准直接寫出正確選項/目標動詞"
-        if correct_text and correct_text in stem.replace("（　）", ""):
+        stem_no_blank = stem.replace("（　）", "")
+        if correct_text and correct_text in stem_no_blank:
             raise ValueError(f"Q{i} leaks correct option {correct_text!r} in stem: {stem!r}")
 
         item_dict: dict = {"num": i, "stem": stem}
@@ -356,7 +440,7 @@ def normalize_and_shuffle_questions(
                 raise ValueError(f"Q{i} verb not in 35-verb vocab: {verb!r}")
             if verb in seen_verbs:
                 raise ValueError(f"Duplicate target verb in auto quiz: {verb!r}")
-            if verb in stem.replace("（　）", ""):
+            if verb in stem_no_blank:
                 raise ValueError(f"Q{i} leaks target verb {verb!r} in stem: {stem!r}")
             seen_verbs.add(verb)
             item_dict["verb"] = verb
@@ -367,24 +451,24 @@ def normalize_and_shuffle_questions(
                 raise ValueError(f"Q{i} wear verb not in allowed set: {verb!r}")
             if verb in seen_verbs:
                 raise ValueError(f"Duplicate target verb in wear quiz: {verb!r}")
-            if verb in stem.replace("（　）", ""):
+            if verb in stem_no_blank:
                 raise ValueError(f"Q{i} leaks target wear verb {verb!r} in stem: {stem!r}")
             seen_verbs.add(verb)
             has_toru = any(re.search(r"^(とる|とります|とりました|とって|とった|とっている|とっています)$", o) for o in opts_clean)
             has_hazusu = any(re.search(r"^(はずす|はずします|はずしました|はずして|はずした|はずしている|はずしています)$", o) for o in opts_clean)
             if has_toru and has_hazusu:
                 raise ValueError(f"Q{i} illegally puts とる and はずす together: {opts_clean}")
+            has_haoru = any(re.search(r"^はお", o) for o in opts_clean)
+            has_kiru = any(re.search(r"^(きる|きます|きました|きて|きた|きている|きています|き)$", o) for o in opts_clean)
+            if verb in ("はおる", "きる") and has_haoru and has_kiru:
+                raise ValueError(f"Q{i} illegally puts はおる and きる together: {opts_clean}")
             item_dict["verb"] = verb
             item_dict["item"] = str(q.get("item") or "").strip()
 
-        # Shuffle options so the correct answer is evenly distributed (not stuck at 0!)
         indices = [0, 1, 2, 3]
         random.shuffle(indices)
-        shuffled_opts = [opts_clean[idx] for idx in indices]
-        new_ans = indices.index(ans)
-
-        item_dict["options"] = shuffled_opts
-        item_dict["answer"] = new_ans
+        item_dict["options"] = [opts_clean[idx] for idx in indices]
+        item_dict["answer"] = indices.index(ans)
         cleaned.append(item_dict)
 
     return cleaned
@@ -459,16 +543,20 @@ def main() -> int:
     recent_auto = [item for day in auto_history for item in day.get("items", [])]
     recent_wear = [item for day in wear_history for item in day.get("items", [])]
 
+    auto_targets = pick_auto_verbs(recent_auto, 5)
+    wear_targets = pick_wear_verbs(recent_wear, 5)
+
     def gen_auto():
         avoid = "\n".join(f"- {x.get('stem','')} / {x.get('verb','')}" for x in recent_auto[-15:])
         prompt = f"""今日日期：{today_str}（香港時間）
 {auto_rules}
 
-{('近5日已出過（避免重用）：\n' + avoid) if avoid else ''}
+今日 5 題嘅正解動詞 verb 必須依序係：{json.dumps(auto_targets, ensure_ascii=False)}（5 題都要唔同活用形）。
+{('近5日已出過（避免重用同一句題幹）：\n' + avoid) if avoid else ''}
 
-只輸出 JSON，格式：
-{{"opening":"一句短廣東話開場","questions":[{{"num":1,"stem":"自然生活日文句留（　）","options":["選項1","選項2","選項3","選項4"],"answer":0,"verb":"辭書形"}}]}}
-注意：questions 正好 5 條；answer 為 0~3 整數；4 個選項全部唔同；題幹絕對唔准寫出目標動詞。"""
+只輸出 1 個 JSON 物件（必須包含齊 5 條 questions，每條 4 個唔同選項，answer 為 0~3）：
+{{"opening":"短廣東話開場","questions":[{{"num":1,"stem":"...（　）...","options":["a","b","c","d"],"answer":0,"verb":"{auto_targets[0]}"}},{{"num":2,"stem":"...（　）...","options":["a","b","c","d"],"answer":0,"verb":"{auto_targets[1]}"}},{{"num":3,"stem":"...（　）...","options":["a","b","c","d"],"answer":0,"verb":"{auto_targets[2]}"}},{{"num":4,"stem":"...（　）...","options":["a","b","c","d"],"answer":0,"verb":"{auto_targets[3]}"}},{{"num":5,"stem":"...（　）...","options":["a","b","c","d"],"answer":0,"verb":"{auto_targets[4]}"}}]}}
+要求：題幹絕對唔准寫出目標動詞或正解選項；場面自然。"""
         def check(data):
             qs = normalize_and_shuffle_questions(data.get("questions"), 5, check_auto=True)
             return {
@@ -496,9 +584,8 @@ def main() -> int:
 
 {news_block}
 
-只輸出 JSON，格式：
-{{"articles":[{{"title":"中文或粵語標題（主題）","body":"N5-N4 日文短文，只限漢字加振假名如 駅（えき），平假名/片假名/助詞唔好重複加括號"}}]}}
-注意：articles 正好 3 篇；每篇正文「唔計括號振假名」<= 100 字（建議 45~80 字）。"""
+只輸出 1 個 JSON 物件，articles 必須剛好 3 篇；每篇 body「唔計括號振假名」<= 100 字（建議 45~80 字）；只限漢字加振假名如 駅（えき）：
+{{"articles":[{{"title":"標題1（主題）","body":"..."}},{{"title":"標題2（主題）","body":"..."}},{{"title":"標題3（主題）","body":"..."}}]}}"""
         def check(data):
             articles = validate_trivia(data)
             return {
@@ -516,11 +603,11 @@ def main() -> int:
         prompt = f"""今日日期：{today_str}（香港時間）
 {wear_rules}
 
-{('近5日已出過（避免重用）：\n' + avoid) if avoid else ''}
+今日 5 題嘅正解動詞 verb 必須依序係：{json.dumps(wear_targets, ensure_ascii=False)}（混合唔同活用形：辞書形／ます／て／た／ている；選項全用平假名；唔好將 とる 同 はずす、或 はおる 同 きる 放入同一題）。
+{('近5日已出過（避免重用同一件物）：\n' + avoid) if avoid else ''}
 
-只輸出 JSON，格式：
-{{"opening":"一句短廣東話開場","questions":[{{"num":1,"stem":"N4自然日文句留（　），漢字加振假名如 靴（くつ）","options":["平假名1","平假名2","平假名3","平假名4"],"answer":0,"verb":"辭書形","item":"衣物或配件"}}]}}
-注意：questions 正好 5 條；混合唔同活用形同穿戴/除；answer 為 0~3；題幹唔准寫出目標動詞。"""
+只輸出 1 個 JSON 物件（必須包含齊 5 條 questions，題幹所有漢字加振假名如 靴（くつ），唔准寫出目標動詞）：
+{{"opening":"短廣東話開場","questions":[{{"num":1,"stem":"...（　）...","options":["a","b","c","d"],"answer":0,"verb":"{wear_targets[0]}","item":"物件"}},{{"num":2,"stem":"...（　）...","options":["a","b","c","d"],"answer":0,"verb":"{wear_targets[1]}","item":"物件"}},{{"num":3,"stem":"...（　）...","options":["a","b","c","d"],"answer":0,"verb":"{wear_targets[2]}","item":"物件"}},{{"num":4,"stem":"...（　）...","options":["a","b","c","d"],"answer":0,"verb":"{wear_targets[3]}","item":"物件"}},{{"num":5,"stem":"...（　）...","options":["a","b","c","d"],"answer":0,"verb":"{wear_targets[4]}","item":"物件"}}]}}"""
         def check(data):
             qs = normalize_and_shuffle_questions(data.get("questions"), 5, check_wear=True)
             return {
@@ -538,10 +625,10 @@ def main() -> int:
         prompt = f"""今日日期：{today_str}（香港時間）
 {n4_pc_rules}
 
-請一次過輸出朝早 5 題（questions：只考受身同使役，兩種都要有，唔准受身使役做正解）同埋可選混合式 5 題（mixedQuestions：受身使役做正解嘅題數要多過只有受身亦多過只有使役，例如 3+1+1）。
-漢字旁邊唔好加平假名。
-只輸出 JSON，格式：
-{{"opening":"一句短廣東話開場","questions":[{{"num":1,"stem":"有情境日文句留（　）","options":["選項1","選項2","選項3","選項4"],"answer":0}}],"mixedOpening":"混合式一句短廣東話開場","mixedQuestions":[{{"num":1,"stem":"有情境日文句留（　）","options":["選項1","選項2","選項3","選項4"],"answer":0}}]}}"""
+一次過輸出朝早 5 題（questions：只考受身同使役，兩種都要有，唔准受身使役做正解）同混合式 5 題（mixedQuestions：受身使役做正解嘅題數要多過只有受身亦多過只有使役，例如 3+1+1）。
+純日文題幹同選項，漢字旁邊唔好加平假名，必須有情境，禁止入門同動詞四選一。
+只輸出 1 個 JSON 物件：
+{{"opening":"短廣東話開場","questions":[{{"num":1,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":2,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":3,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":4,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":5,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}}],"mixedOpening":"混合式開場","mixedQuestions":[{{"num":1,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":2,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":3,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":4,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":5,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}}]}}"""
         def check(data):
             morning = normalize_and_shuffle_questions(data.get("questions"), 5)
             mixed = normalize_and_shuffle_questions(data.get("mixedQuestions"), 5)
@@ -562,10 +649,10 @@ def main() -> int:
         prompt = f"""今日日期：{today_str}（香港時間）
 {n4_keigo_rules}
 
-補充限定 10 組敬語動詞：来る、帰る、食べる・飲む、する、行く、いる、見る、言う、知る、聞く（區分「問／請教」同「聽」）。
+限定 10 組敬語動詞：来る、帰る、食べる・飲む、する、行く、いる、見る、言う、知る、聞く（區分「問／請教」同「聽」）。
 5 題內謙讓語同尊敬語都要有；混合辭書形、て形、ます形或過去式；漢字旁邊唔好加平假名；題幹必須係純日文句子（唔好用中文描述情境），亦唔好寫明尊敬語定謙讓語。
-只輸出 JSON，格式：
-{{"opening":"一句短廣東話開場","questions":[{{"num":1,"stem":"純日文有情境句留（　）","options":["選項1","選項2","選項3","選項4"],"answer":0}}]}}"""
+只輸出 1 個 JSON 物件：
+{{"opening":"短廣東話開場","questions":[{{"num":1,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":2,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":3,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":4,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":5,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}}]}}"""
         def check(data):
             qs = normalize_and_shuffle_questions(data.get("questions"), 5)
             return {
@@ -580,6 +667,7 @@ def main() -> int:
         return call_with_fallback("n4_keigo", providers, prompt, check)
 
     print(f"Generating daily payload for {today_str} (providers: {[p['name'] for p in providers]})...", flush=True)
+    print(f"Pre-selected targets -> auto: {auto_targets}, wear: {wear_targets}", flush=True)
 
     trainers = []
     for name, fn in [
