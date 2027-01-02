@@ -248,7 +248,7 @@ def build_providers() -> list[dict]:
             },
             "supports_json_mode": True,
             "reasoning_param": {"effort": "none"},
-            "max_retries": 2,
+            "max_retries": 3,
         })
         if OPENROUTER_MODEL != "openrouter/free":
             providers.append({
@@ -263,7 +263,7 @@ def build_providers() -> list[dict]:
                 },
                 "supports_json_mode": True,
                 "reasoning_param": {"effort": "none"},
-                "max_retries": 2,
+                "max_retries": 3,
             })
 
     if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN:
@@ -404,7 +404,7 @@ def normalize_and_shuffle_questions(
             raise ValueError(f"Q{i} is not an object")
 
         stem = str(q.get("stem") or q.get("question") or "").strip()
-        stem = stem.replace("()", "（　）").replace("( )", "（　）").replace("(　)", "（　）").replace("（ ）", "（　）")
+        stem = re.sub(r"[（(][\s\u3000]*[）)]", "（　）", stem)
         if "（　）" not in stem:
             raise ValueError(f"Q{i} missing blank （　）: {stem!r}")
         if not re.search(r"[\u3040-\u30ff]", stem):
@@ -456,7 +456,7 @@ def normalize_and_shuffle_questions(
             seen_verbs.add(verb)
             has_toru = any(re.search(r"^(とる|とります|とりました|とって|とった|とっている|とっています)$", o) for o in opts_clean)
             has_hazusu = any(re.search(r"^(はずす|はずします|はずしました|はずして|はずした|はずしている|はずしています)$", o) for o in opts_clean)
-            if has_toru and has_hazusu:
+            if verb in ("とる", "はずす") and has_toru and has_hazusu:
                 raise ValueError(f"Q{i} illegally puts とる and はずす together: {opts_clean}")
             has_haoru = any(re.search(r"^はお", o) for o in opts_clean)
             has_kiru = any(re.search(r"^(きる|きます|きました|きて|きた|きている|きています|き)$", o) for o in opts_clean)
@@ -546,6 +546,17 @@ def main() -> int:
     auto_targets = pick_auto_verbs(recent_auto, 5)
     wear_targets = pick_wear_verbs(recent_wear, 5)
 
+    def get_qlist(data: dict, key: str = "questions"):
+        if isinstance(data.get(key), list):
+            return data[key]
+        if key == "questions":
+            for alt in ("items", "quiz"):
+                if isinstance(data.get(alt), list):
+                    return data[alt]
+            if isinstance(data.get("data"), dict) and isinstance(data["data"].get("questions"), list):
+                return data["data"]["questions"]
+        return None
+
     def gen_auto():
         avoid = "\n".join(f"- {x.get('stem','')} / {x.get('verb','')}" for x in recent_auto[-15:])
         prompt = f"""今日日期：{today_str}（香港時間）
@@ -556,9 +567,9 @@ def main() -> int:
 
 只輸出 1 個 JSON 物件（必須包含齊 5 條 questions，每條 4 個唔同選項，answer 為 0~3）：
 {{"opening":"短廣東話開場","questions":[{{"num":1,"stem":"...（　）...","options":["a","b","c","d"],"answer":0,"verb":"{auto_targets[0]}"}},{{"num":2,"stem":"...（　）...","options":["a","b","c","d"],"answer":0,"verb":"{auto_targets[1]}"}},{{"num":3,"stem":"...（　）...","options":["a","b","c","d"],"answer":0,"verb":"{auto_targets[2]}"}},{{"num":4,"stem":"...（　）...","options":["a","b","c","d"],"answer":0,"verb":"{auto_targets[3]}"}},{{"num":5,"stem":"...（　）...","options":["a","b","c","d"],"answer":0,"verb":"{auto_targets[4]}"}}]}}
-要求：題幹絕對唔准寫出目標動詞或正解選項；場面自然。"""
+要求：stem 必須係純日文句子，絕對唔准寫出目標動詞或正解選項；場面自然。"""
         def check(data):
-            qs = normalize_and_shuffle_questions(data.get("questions"), 5, check_auto=True)
+            qs = normalize_and_shuffle_questions(get_qlist(data), 5, check_auto=True)
             return {
                 "id": "auto",
                 "num": 1,
@@ -603,13 +614,14 @@ def main() -> int:
         prompt = f"""今日日期：{today_str}（香港時間）
 {wear_rules}
 
-今日 5 題嘅正解動詞 verb 必須依序係：{json.dumps(wear_targets, ensure_ascii=False)}（混合唔同活用形：辞書形／ます／て／た／ている；選項全用平假名；唔好將 とる 同 はずす、或 はおる 同 きる 放入同一題）。
+今日 5 題嘅正解動詞 verb 必須依序係：{json.dumps(wear_targets, ensure_ascii=False)}（混合唔同活用形：辞書形／ます／て／た／ている；選項全用平假名；唔好將 とる 同 はずす 並列，亦唔好將 はおる 同 きる 並列）。
+stem 必須係純日文自然句子（絕對唔准用中文），所有漢字加振假名如 靴（くつ），唔准寫出目標動詞。
 {('近5日已出過（避免重用同一件物）：\n' + avoid) if avoid else ''}
 
-只輸出 1 個 JSON 物件（必須包含齊 5 條 questions，題幹所有漢字加振假名如 靴（くつ），唔准寫出目標動詞）：
+只輸出 1 個 JSON 物件（鍵名必須係 questions，包含齊 5 條）：
 {{"opening":"短廣東話開場","questions":[{{"num":1,"stem":"...（　）...","options":["a","b","c","d"],"answer":0,"verb":"{wear_targets[0]}","item":"物件"}},{{"num":2,"stem":"...（　）...","options":["a","b","c","d"],"answer":0,"verb":"{wear_targets[1]}","item":"物件"}},{{"num":3,"stem":"...（　）...","options":["a","b","c","d"],"answer":0,"verb":"{wear_targets[2]}","item":"物件"}},{{"num":4,"stem":"...（　）...","options":["a","b","c","d"],"answer":0,"verb":"{wear_targets[3]}","item":"物件"}},{{"num":5,"stem":"...（　）...","options":["a","b","c","d"],"answer":0,"verb":"{wear_targets[4]}","item":"物件"}}]}}"""
         def check(data):
-            qs = normalize_and_shuffle_questions(data.get("questions"), 5, check_wear=True)
+            qs = normalize_and_shuffle_questions(get_qlist(data), 5, check_wear=True)
             return {
                 "id": "wear",
                 "num": 3,
@@ -630,7 +642,7 @@ def main() -> int:
 只輸出 1 個 JSON 物件：
 {{"opening":"短廣東話開場","questions":[{{"num":1,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":2,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":3,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":4,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":5,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}}],"mixedOpening":"混合式開場","mixedQuestions":[{{"num":1,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":2,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":3,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":4,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":5,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}}]}}"""
         def check(data):
-            morning = normalize_and_shuffle_questions(data.get("questions"), 5)
+            morning = normalize_and_shuffle_questions(get_qlist(data), 5)
             mixed = normalize_and_shuffle_questions(data.get("mixedQuestions"), 5)
             return {
                 "id": "n4_pc",
@@ -654,7 +666,7 @@ def main() -> int:
 只輸出 1 個 JSON 物件：
 {{"opening":"短廣東話開場","questions":[{{"num":1,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":2,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":3,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":4,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}},{{"num":5,"stem":"...（　）...","options":["a","b","c","d"],"answer":0}}]}}"""
         def check(data):
-            qs = normalize_and_shuffle_questions(data.get("questions"), 5)
+            qs = normalize_and_shuffle_questions(get_qlist(data), 5)
             return {
                 "id": "n4_keigo",
                 "num": 5,
